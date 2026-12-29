@@ -82,7 +82,9 @@ class Tests(unittest.TestCase):
     def test_resume_manual_override(self):
         self.p.update_zone(self.z);self.p.tick(self.now(6))
         self.ha.items[0]["attributes"]["temperature"]=23
+        self.p.current=lambda:self.now(7)
         self.p.override({"entity":"climate.badkamer","clear":True})
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
         self.p.tick(self.now(7))
         self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
     def test_no_false_manual_detection_pending(self):
@@ -325,6 +327,7 @@ class Tests(unittest.TestCase):
         self.ha.items[0]["attributes"]["temperature"]=20
         self.p.tick(self.now(14,1))
         self.assertIn(ent,self.p.data["manual_holds"])
+        self.p.current=lambda:self.now(14,2)
         self.p.override({"entity":ent,"clear":True})
         self.assertNotIn(ent,self.p.data["manual_holds"])
         self.p.tick(self.now(14,2))
@@ -362,6 +365,105 @@ class Tests(unittest.TestCase):
         for bad in (0,14,16,721,True,"60"):
             with self.assertRaises(ValueError):
                 self.p.update_settings(DEFAULT_SETTINGS|{"manual_hold_minutes":bad})
+
+    def test_resume_immediately_confirmed_for_only_one_zone(self):
+        z=self.constant_zone();ent=z["entity"]
+        b=deepcopy(z);b["entity"]="climate.woonkamer";b["name"]="Woonkamer"
+        self.p.update_zone(b)
+        start=self.now(15,8)
+        self.p.tick(start)
+        self.ha.items[0]["attributes"]["temperature"]=17.5
+        self.ha.items[1]["attributes"]["temperature"]=19.5
+        self.p.tick(start)
+        other_before=deepcopy(self.p.data["manual_holds"][b["entity"]])
+        calls=len(self.ha.calls)
+        self.p.current=lambda:start
+        result=self.p.override({"entity":ent,"clear":True})
+        self.assertEqual(result["resume_state"],"confirmed")
+        self.assertEqual(self.ha.calls[calls:],[(ent,17)])
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],17)
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+        self.assertNotIn(ent,self.p.data["manual_holds"])
+        self.assertEqual(self.p.data["manual_holds"][b["entity"]],other_before)
+        self.assertEqual(self.p.snapshot()["plans"][ent]["actual"],17)
+
+    def test_resume_without_confirmation_retries_and_persists(self):
+        z=self.constant_zone();ent=z["entity"]
+        start=self.now(15,8)
+        self.p.tick(start)
+        self.ha.items[0]["attributes"]["temperature"]=17.5
+        self.p.tick(start)
+        self.ha.set_temp=lambda entity,value:self.ha.calls.append((entity,value))
+        self.p.current=lambda:start
+        calls=len(self.ha.calls)
+        result=self.p.override({"entity":ent,"clear":True})
+        self.assertEqual(result["resume_state"],"pending")
+        self.assertEqual(self.ha.calls[calls:],[(ent,17)])
+        view=self.p.snapshot()["plans"][ent]
+        self.assertEqual(view["resume_state"],"pending")
+        self.assertEqual(view["actual"],17.5)
+        self.assertFalse(view["applied"])
+        self.assertFalse(view["deviating"])
+        p=Planner(self.ha,self.path);p.current=lambda:start
+        p.tick(start+dt.timedelta(seconds=10))
+        self.assertEqual(len(self.ha.calls),calls+1)
+        p.tick(start+dt.timedelta(seconds=15))
+        self.assertEqual(len(self.ha.calls),calls+2)
+        self.ha.items[0]["attributes"]["temperature"]=17
+        p.tick(start+dt.timedelta(seconds=30))
+        self.assertNotIn(ent,p.data["pending_resumes"])
+        self.assertEqual(len(self.ha.calls),calls+2)
+        self.assertEqual(p.data["applied"][ent],"constant:17")
+        self.assertFalse(p.snapshot()["plans"][ent]["deviating"])
+
+    def test_resume_failure_is_visible_and_retry_limit(self):
+        z=self.constant_zone();ent=z["entity"]
+        start=self.now(15)
+        self.p.tick(start);self.ha.items[0]["attributes"]["temperature"]=17.5
+        self.p.current=lambda:start
+        self.ha.set_temp=lambda entity,value:self.ha.calls.append((entity,value))
+        calls=len(self.ha.calls)
+        self.p.override({"entity":ent,"clear":True})
+        for delay in (15,30,45,60,75):
+            self.p.tick(start+dt.timedelta(seconds=delay))
+        self.assertEqual(self.ha.calls[calls:],[(ent,17)]*3)
+        view=self.p.snapshot()["plans"][ent]
+        self.assertEqual(view["resume_state"],"failed")
+        self.assertFalse(view["applied"])
+        self.assertEqual(view["actual"],17.5)
+        self.assertNotIn(ent,self.p.data["manual_holds"])
+        # A later manual retry is allowed and can succeed.
+        self.ha.set_temp=DemoHA.set_temp.__get__(self.ha,DemoHA)
+        self.assertEqual(self.p.override({"entity":ent,"clear":True})["resume_state"],"confirmed")
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],17)
+
+    def test_resume_unavailable_keeps_existing_hold(self):
+        z=self.constant_zone();ent=z["entity"]
+        start=self.now(15)
+        self.p.tick(start);self.ha.items[0]["attributes"]["temperature"]=19
+        self.p.tick(start)
+        hold=deepcopy(self.p.data["manual_holds"][ent])
+        self.ha.items[0]["state"]="off"
+        self.p.current=lambda:start
+        with self.assertRaises(ValueError):
+            self.p.override({"entity":ent,"clear":True})
+        self.assertEqual(self.p.data["manual_holds"][ent],hold)
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+
+    def test_next_boundary_supersedes_stale_resume(self):
+        ent=self.z["entity"]
+        self.p.update_zone(self.z)
+        start=self.now(8,59)
+        self.p.tick(start)
+        self.ha.items[0]["attributes"]["temperature"]=23
+        self.p.current=lambda:start
+        self.ha.set_temp=lambda entity,value:self.ha.calls.append((entity,value))
+        self.p.override({"entity":ent,"clear":True})
+        self.assertIn(ent,self.p.data["pending_resumes"])
+        self.ha.set_temp=DemoHA.set_temp.__get__(self.ha,DemoHA)
+        self.p.tick(self.now(9))
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+        self.assertEqual(self.ha.calls[-1],(ent,19))
 
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):

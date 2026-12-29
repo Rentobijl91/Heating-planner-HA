@@ -24,6 +24,8 @@ ENTITY = re.compile(r"climate\.[a-z0-9_]+\Z")
 WEB = Path(__file__).parent / "web"
 DAYS = ("maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag")
 PROFILES = ("home", "away", "vacation")
+RESUME_MAX_ATTEMPTS = 3
+RESUME_RETRY_SECONDS = 15
 DEFAULT_SETTINGS = {"manual": "home", "status_entity": "", "away_value": "Afwezig",
                     "vacation_value": "", "vacation_entity": "", "manual_hold_minutes": 60}
 HELPER = re.compile(r"(?:input_select|input_boolean)\.[a-z0-9_]+\Z")
@@ -136,7 +138,7 @@ def segment(zone, now, mode="home"):
     return key,scheduled,boundary
 
 
-def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None):
+def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None, pending_resume=None):
     """Describe actual vs planned setpoints without inferring the source of a change."""
     key, scheduled, next_boundary = segment(zone, now, mode)
     override = override if override and override["until"] > now.timestamp() else None
@@ -157,6 +159,8 @@ def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None
         "next_boundary": next_boundary.isoformat() if next_boundary else None,
         "override_until": override["until"] if override else None,
         "manual_until": manual_until,
+        "resume_state": ("failed" if pending_resume.get("failed") else "pending") if pending_resume else None,
+        "resume_target": pending_resume["target"] if pending_resume else None,
         "deviating": mismatch,
         "applied": applied_now,
         "available": available,
@@ -264,6 +268,9 @@ class Planner:
         self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
         self.data["mode"]["settings"].setdefault("manual_hold_minutes",DEFAULT_SETTINGS["manual_hold_minutes"])
         self.data.setdefault("manual_holds",{})
+        self.data.setdefault("pending_resumes",{})
+        if not isinstance(self.data["pending_resumes"],dict):
+            raise RuntimeError("Ongeldige opslag van hervatverzoeken.")
         if not isinstance(self.data["manual_holds"],dict):
             raise RuntimeError("Ongeldige opslag van tijdelijke afwijkingen.")
         for zone in self.data["zones"].values():
@@ -329,14 +336,78 @@ class Planner:
                     self.data["applied"].pop(entity,None)
                     self.data["overrides"].pop(entity,None)
                     self.data["manual_holds"].pop(entity,None)
+                    self.data["pending_resumes"].pop(entity,None)
                 self.save()
     def delete_zone(self,entity):
         with self.lock:
-            for k in ("zones","applied","overrides","manual_holds"):
+            for k in ("zones","applied","overrides","manual_holds","pending_resumes"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
             self.sync_zone_order()
             self.save()
+    def _confirm_resume(self,ent,key):
+        self.data["applied"][ent]=key
+        self.data["pending_resumes"].pop(ent,None)
+        self.status[ent]="Schema actief"
+    @staticmethod
+    def _resume_matches(state,target):
+        actual=state.get("attributes",{}).get("temperature") if state else None
+        return bool(state and state.get("state") in ("heat","auto") and
+                    isinstance(actual,(int,float)) and abs(actual-target)<=1e-5)
+    def _process_resume(self,ent,state,now,verify_immediately=False):
+        """Wait for actual HA state; retry a bounded number of writes, never claim success early."""
+        pending=self.data["pending_resumes"][ent]
+        target,key=pending["target"],pending["key"]
+        if self._resume_matches(state,target):
+            self._confirm_resume(ent,key)
+            return True
+        if pending.get("failed"):
+            self.status[ent]="Hervatten niet bevestigd"
+            return False
+        self.status[ent]="Hervatten bezig"
+        if now.timestamp()<pending["retry_at"]:
+            return False
+        if pending["attempts"]>=RESUME_MAX_ATTEMPTS:
+            pending["failed"]=True
+            self.status[ent]="Hervatten niet bevestigd"
+            LOG.warning("Hervatten %s: setpoint %s °C niet bevestigd",ent,target)
+            return True
+        pending["attempts"]+=1
+        pending["retry_at"]=now.timestamp()+RESUME_RETRY_SECONDS
+        # Persist the attempt before sending so a restart never loses the retry limit.
+        self.save()
+        try:
+            self.ha.set_temp(ent,target)
+            LOG.info("Hervatten %s: setpoint %s °C aangevraagd (poging %s)",ent,target,pending["attempts"])
+            if verify_immediately:
+                current=self.read_states().get(ent)
+                if self._resume_matches(current,target):
+                    self._confirm_resume(ent,key)
+        except Exception as e:
+            LOG.warning("Hervatten %s: %s",ent,type(e).__name__)
+        return True
+    def resume_zone(self,ent):
+        """Explicit resume only affects the requested thermostat, using the active helper program."""
+        with self.lock:
+            z=self.data["zones"].get(ent)
+            if not z or not z["enabled"]:
+                raise ValueError("Activeer eerst het weekprogramma.")
+            now=self.current()
+            all_states=self.all_states()
+            state=all_states.get(ent)
+            if not state or not valid_climate(state) or state.get("state") not in ("heat","auto"):
+                raise ValueError("Thermostaat uit of niet beschikbaar. Hervatten is nog niet uitgevoerd.")
+            mode,_=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
+            key,target,_=segment(z,now,mode)
+            temp(target,*limits(state))
+            self.data["overrides"].pop(ent,None)
+            self.data["applied"].pop(ent,None)
+            self.data["manual_holds"].pop(ent,None)
+            self.data["pending_resumes"][ent]={"key":key,"target":target,"attempts":0,
+                                                "retry_at":now.timestamp(),"failed":False}
+            self._process_resume(ent,state,now,verify_immediately=True)
+            self.save()
+            return {"resume_state":"pending" if ent in self.data["pending_resumes"] else "confirmed"}
     def override(self,raw):
         with self.lock:
             ent=raw.get("entity")
@@ -344,19 +415,20 @@ class Planner:
             if not z or not z["enabled"]:
                 raise ValueError("Activeer eerst het weekprogramma.")
             if raw.get("clear") is True:
-                self.data["overrides"].pop(ent,None)
-            else:
-                self.current()
-                state=self.read_states().get(ent)
-                if not state:
-                    raise ValueError("Thermostaat is niet beschikbaar.")
-                minutes=raw.get("minutes")
-                if type(minutes) is not int or not 15<=minutes<=720:
-                    raise ValueError("Kies 15 tot 720 minuten.")
-                self.data["overrides"][ent]={"temp":temp(raw.get("temp"),*limits(state)),"until":time.time()+minutes*60}
+                return self.resume_zone(ent)
+            self.current()
+            state=self.read_states().get(ent)
+            if not state:
+                raise ValueError("Thermostaat is niet beschikbaar.")
+            minutes=raw.get("minutes")
+            if type(minutes) is not int or not 15<=minutes<=720:
+                raise ValueError("Kies 15 tot 720 minuten.")
+            self.data["overrides"][ent]={"temp":temp(raw.get("temp"),*limits(state)),"until":time.time()+minutes*60}
             self.data["applied"].pop(ent,None)
             self.data["manual_holds"].pop(ent,None)
+            self.data["pending_resumes"].pop(ent,None)
             self.save()
+            return {}
     def tick(self,now=None):
         with self.lock:
             if not any(z["enabled"] for z in self.data["zones"].values()):
@@ -402,6 +474,14 @@ class Planner:
                         self.status[ent]="Thermostaat uit / andere modus — niet aangepast"
                         continue
                     temp(target,*limits(s))
+                    pending=self.data["pending_resumes"].get(ent)
+                    if pending:
+                        if pending["key"]==key:
+                            if self._process_resume(ent,s,now): changed=True
+                            continue
+                        # A real schedule boundary or program switch supersedes a stale request.
+                        self.data["pending_resumes"].pop(ent,None)
+                        changed=True
                     actual=s["attributes"]["temperature"]
                     holds=self.data["manual_holds"]
                     hold=holds.get(ent)
@@ -467,7 +547,7 @@ class Planner:
                      for ent,s in sorted(all_states.items()) if HELPER.fullmatch(ent)]
             plans = {
                 ent: plan_view(zone, states.get(ent), now, self.data["applied"].get(ent),
-                               self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent))
+                               self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent),self.data["pending_resumes"].get(ent))
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
             return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
@@ -529,16 +609,17 @@ def server(planner,demo=False):
                 if not 0<size<=250000: raise ValueError("Ongeldige aanvraaggrootte.")
                 raw=json.loads(self.rfile.read(size))
                 if not isinstance(raw,dict): raise ValueError("Ongeldige aanvraag.")
+                result={}
                 if self.path=="/api/zone": planner.update_zone(raw)
                 elif self.path=="/api/delete":
                     if not isinstance(raw.get("entity"),str) or not ENTITY.fullmatch(raw["entity"]): raise ValueError("Ongeldige zone.")
                     planner.delete_zone(raw["entity"])
-                elif self.path=="/api/override": planner.override(raw)
+                elif self.path=="/api/override": result=planner.override(raw) or {}
                 elif self.path=="/api/settings": planner.update_settings(raw)
                 elif self.path=="/api/order": planner.update_order(raw)
                 else:
                     self.respond(404,{"error":"Niet gevonden."});return
-                self.respond(200,{"ok":True})
+                self.respond(200,{"ok":True}|result)
             except (ValueError,TypeError,KeyError) as e:
                 self.respond(400,{"error":str(e)})
             except Exception as e:

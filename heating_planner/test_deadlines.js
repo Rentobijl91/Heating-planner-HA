@@ -19,3 +19,12 @@ assert.match(ctx.overrideExplanation({available:true,deviating:false}),/Geen tij
 assert.match(ctx.overrideExplanation({...template,override_until:d("2026-12-29T15:33:00+01:00").getTime()/1000}),/tijdelijke instelling loopt tot vandaag om 15:33/);
 assert.match(ctx.overrideExplanation({...template,manual_until:d("2026-12-29T14:32:00+01:00").getTime()/1000}),/verlopen/);
 console.log("Alle tests voor weergegeven hervattijden geslaagd.");
+assert.equal(ctx.canResume({available:true,actual:17.5,scheduled:17,deviating:false}),true);
+assert.equal(ctx.canResume({available:true,actual:17,scheduled:17,deviating:false}),false);
+assert.equal(ctx.canResume({available:true,actual:17.5,scheduled:17,resume_state:"pending"}),false);
+assert.equal(ctx.canResume({available:true,actual:17.5,scheduled:17,resume_state:"failed"}),true);
+assert.equal(ctx.canResume({available:false,actual:17.5,scheduled:17,resume_state:"failed"}),false);
+assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,deviating:false}),/Schema hervatten/);
+assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,resume_state:"pending",resume_target:17}),/wacht op bevestiging/);
+assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,resume_state:"failed",resume_target:17}),/niet bevestigd/);
+console.log("Alle tests voor hervatknop en bevestigingsstatus geslaagd.");

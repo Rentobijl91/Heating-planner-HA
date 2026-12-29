@@ -1,3 +1,8 @@
+# 0.3.6
+- Schema hervatten stuurt de geplande temperatuur direct naar de gekozen thermostaat.
+- Hervatten wordt pas bevestigd als Home Assistant het juiste setpoint terugmeldt; bij uitblijvende bevestiging volgen maximaal drie pogingen.
+- Duidelijke wacht- en foutstatus, met opnieuw hervatten mogelijk zolang de geplande temperatuur nog niet is ingesteld.
+
 # 0.3.5
 - Handmatige afwijkingen worden gerespecteerd tot het volgende echte tijdvak, ook na middernacht of later in de week.
 - Bij een programma zonder tijdvakken wordt na een instelbare standaardduur (standaard 1 uur) het schema hervat.
