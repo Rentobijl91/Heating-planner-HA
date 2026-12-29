@@ -249,6 +249,120 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.update_order({"order":bad})
         self.assertEqual(p.data["zone_order"],order)
+    def test_next_real_boundary_across_midnight(self):
+        ent=self.z["entity"]
+        self.p.update_zone(self.z)
+        self.p.tick(self.now(22))
+        self.ha.items[0]["attributes"]["temperature"]=23
+        key,target,end=segment(self.z,self.now(23,30))
+        self.assertEqual(end,self.now(6)+dt.timedelta(days=1))
+        midnight=self.now(0)+dt.timedelta(days=1)
+        self.p.tick(midnight)
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],23)
+        self.assertEqual(segment(self.z,midnight)[0],key)
+        self.assertEqual(self.p.data["manual_holds"],{})
+        self.p.tick(end)
+        self.assertEqual(self.ha.calls[-1],(ent,22))
+
+    def test_sparse_week_and_real_midnight_edge(self):
+        z=deepcopy(self.z);z["days"]=[[] for _ in range(7)]
+        z["days"][4]=[{"start":0,"end":120,"temp":21}]
+        key,target,end=segment(z,self.now(14))
+        self.assertEqual(end,self.now(0)+dt.timedelta(days=3))
+        self.assertEqual(segment(z,end)[1],21)
+        self.assertEqual(segment(z,end-dt.timedelta(minutes=1))[0],key)
+        z["days"]=[[] for _ in range(7)]
+        self.assertIsNone(segment(z,self.now(14))[2])
+        self.assertEqual(segment(z,self.now(14))[0],segment(z,self.now(14)+dt.timedelta(days=3))[0])
+
+    def constant_zone(self,base=17):
+        z=deepcopy(self.z);z["base"]=base;z["days"]=[[] for _ in range(7)]
+        self.p.update_zone(z)
+        return z
+
+    def test_default_hold_persists_across_midnight_and_restart(self):
+        z=self.constant_zone()
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual_hold_minutes":90})
+        start=self.now(23,30);ent=z["entity"]
+        self.p.tick(start)
+        self.ha.items[0]["attributes"]["temperature"]=19
+        self.p.tick(start)
+        hold=deepcopy(self.p.data["manual_holds"][ent])
+        deadline=start+dt.timedelta(minutes=90)
+        self.assertEqual(hold["until"],deadline.timestamp())
+        p=Planner(self.ha,self.path)
+        self.assertEqual(p.data["mode"]["settings"]["manual_hold_minutes"],90)
+        self.assertEqual(p.data["manual_holds"][ent],hold)
+        p.tick(deadline-dt.timedelta(minutes=1))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],19)
+        view=plan_view(z,self.ha.items[0],start,p.data["applied"][ent],None,"home",hold)
+        self.assertTrue(view["deviating"])
+        self.assertIsNone(view["next_boundary"])
+        self.assertEqual(view["manual_until"],deadline.timestamp())
+        p.tick(deadline)
+        self.assertEqual(self.ha.calls[-1],(ent,17))
+        self.assertNotIn(ent,p.data["manual_holds"])
+
+    def test_new_external_target_restarts_fallback(self):
+        z=self.constant_zone();ent=z["entity"]
+        self.p.tick(self.now(14))
+        self.ha.items[0]["attributes"]["temperature"]=19
+        self.p.tick(self.now(14,1))
+        old=deepcopy(self.p.data["manual_holds"][ent])
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual_hold_minutes":30})
+        self.p.tick(self.now(14,15))
+        self.assertEqual(self.p.data["manual_holds"][ent],old)
+        self.ha.items[0]["attributes"]["temperature"]=20
+        self.p.tick(self.now(14,20))
+        self.assertEqual(self.p.data["manual_holds"][ent]["until"],self.now(14,50).timestamp())
+        self.ha.items[0]["attributes"]["temperature"]=17
+        self.p.tick(self.now(14,25))
+        self.assertNotIn(ent,self.p.data["manual_holds"])
+
+    def test_manual_resume_and_mode_change_cancel_hold(self):
+        z=self.constant_zone();ent=z["entity"]
+        self.p.tick(self.now(14))
+        self.ha.items[0]["attributes"]["temperature"]=20
+        self.p.tick(self.now(14,1))
+        self.assertIn(ent,self.p.data["manual_holds"])
+        self.p.override({"entity":ent,"clear":True})
+        self.assertNotIn(ent,self.p.data["manual_holds"])
+        self.p.tick(self.now(14,2))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],17)
+        self.ha.items[0]["attributes"]["temperature"]=20
+        self.p.tick(self.now(14,3))
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        self.p.tick(self.now(14,4))
+        self.assertNotIn(ent,self.p.data["manual_holds"])
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],17)
+
+    def test_fallback_expiry_retries_after_unavailable(self):
+        z=self.constant_zone();ent=z["entity"]
+        self.p.tick(self.now(14))
+        self.ha.items[0]["attributes"]["temperature"]=20
+        self.p.tick(self.now(14,1))
+        self.ha.items[0]["state"]="off"
+        self.p.tick(self.now(15,2))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],20)
+        self.ha.items[0]["state"]="heat"
+        self.p.tick(self.now(15,3))
+        self.assertEqual(self.ha.calls[-1],(ent,17))
+
+    def test_legacy_applied_constant_upgrade_does_not_override(self):
+        z=deepcopy(self.z);z["base"]=17;z["days"]=[[] for _ in range(7)];ent=z["entity"]
+        settings={k:v for k,v in DEFAULT_SETTINGS.items() if k!="manual_hold_minutes"}
+        self.path.write_text(json.dumps({"zones":{ent:z},"applied":{ent:"2026-12-29:0:17"},"overrides":{},"mode":{"settings":settings,"active":"home"}}))
+        p=Planner(self.ha,self.path)
+        p.tick(self.now(14,33))
+        self.assertEqual(self.ha.calls,[])
+        self.assertEqual(p.data["applied"][ent],"constant:17")
+        self.assertEqual(p.data["manual_holds"][ent]["until"],self.now(15,33).timestamp())
+
+    def test_default_duration_validation(self):
+        for bad in (0,14,16,721,True,"60"):
+            with self.assertRaises(ValueError):
+                self.p.update_settings(DEFAULT_SETTINGS|{"manual_hold_minutes":bad})
+
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

@@ -25,7 +25,7 @@ WEB = Path(__file__).parent / "web"
 DAYS = ("maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag")
 PROFILES = ("home", "away", "vacation")
 DEFAULT_SETTINGS = {"manual": "home", "status_entity": "", "away_value": "Afwezig",
-                    "vacation_value": "", "vacation_entity": ""}
+                    "vacation_value": "", "vacation_entity": "", "manual_hold_minutes": 60}
 HELPER = re.compile(r"(?:input_select|input_boolean)\.[a-z0-9_]+\Z")
 
 
@@ -100,39 +100,63 @@ def validate_profile(raw,lo,hi,step):
         days.append(clean)
     return {"base":temp(raw.get("base"),lo,hi,step),"days":days}
 
-def segment(zone, now, mode="home"):
-    """Return local interval identity, scheduled target, and next boundary."""
+def profile_for(zone, mode):
+    return zone.get("profiles",{}).get(mode,zone)
+
+def interval_key(date, start, scheduled, mode):
+    key=f'{date.isoformat()}:{start}:{scheduled:g}'
+    return key if mode=="home" else mode+':'+key
+
+def legacy_segment_key(zone, now, mode):
+    """Recognize the applied interval written by versions up to 0.3.4."""
     current=now.hour*60 + now.minute
-    profile=zone.get("profiles",{}).get(mode,zone)
+    profile=profile_for(zone,mode)
     periods=profile["days"][now.weekday()]
-    edges=sorted({0,DAY,*[b[k] for b in periods for k in ("start","end")]})
+    edges={0,DAY,*[b[k] for b in periods for k in ("start","end")]}
     start=max(e for e in edges if e<=current)
     scheduled=next((b["temp"] for b in periods if b["start"]<=current<b["end"]),profile["base"])
-    key=f'{now.date().isoformat()}:{start}:{scheduled:g}'
-    if mode != 'home': key=mode+':'+key
+    return interval_key(now.date(),start,scheduled,mode)
+
+def segment(zone, now, mode="home"):
+    """Use actual weekly time-block edges, never an artificial midnight boundary."""
+    current=now.hour*60 + now.minute
+    profile=profile_for(zone,mode)
+    periods=profile["days"][now.weekday()]
+    scheduled=next((b["temp"] for b in periods if b["start"]<=current<b["end"]),profile["base"])
+    edges={offset*DAY+b[k] for offset in range(-7,8)
+           for b in profile["days"][(now.weekday()+offset)%7] for k in ("start","end")}
+    if not edges:
+        key=f"constant:{scheduled:g}"
+        return (key if mode=="home" else mode+":"+key),scheduled,None
+    start=max(e for e in edges if e<=current)
     end=min(e for e in edges if e>current)
-    return key,scheduled,end
+    date=now.date()+dt.timedelta(days=start//DAY)
+    key=interval_key(date,start%DAY,scheduled,mode)
+    boundary=dt.datetime.combine(now.date(),dt.time(0),tzinfo=now.tzinfo)+dt.timedelta(minutes=end)
+    return key,scheduled,boundary
 
 
-def plan_view(zone, state, now, applied, override, mode="home"):
+def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None):
     """Describe actual vs planned setpoints without inferring the source of a change."""
-    key, scheduled, end = segment(zone, now, mode)
+    key, scheduled, next_boundary = segment(zone, now, mode)
     override = override if override and override["until"] > now.timestamp() else None
     target = override["temp"] if override else scheduled
     effective_key = f'override:{override["until"]}' if override else key
     actual = state.get("attributes", {}).get("temperature") if state else None
     available = bool(state) and state.get("state") in ("heat", "auto")
-    applied_now = applied == effective_key
+    applied_now = applied == effective_key or (not override and applied == legacy_segment_key(zone,now,mode))
     mismatch = bool(zone["enabled"] and available and applied_now and
                     isinstance(actual, (float, int)) and abs(actual - target) > 1e-5)
-    next_boundary = dt.datetime.combine(now.date(), dt.time(0), tzinfo=now.tzinfo) + dt.timedelta(minutes=end)
+    manual_until=(manual_hold["until"] if manual_hold and not override and next_boundary is None
+                  and manual_hold.get("key")==key and mismatch else None)
     return {
         "profile": mode,
         "scheduled": scheduled,
         "expected": target,
         "actual": actual,
-        "next_boundary": next_boundary.isoformat(),
+        "next_boundary": next_boundary.isoformat() if next_boundary else None,
         "override_until": override["until"] if override else None,
+        "manual_until": manual_until,
         "deviating": mismatch,
         "applied": applied_now,
         "available": available,
@@ -166,6 +190,9 @@ def validate_settings(raw, states):
     if not isinstance(raw,dict) or raw.get("manual") not in PROFILES:
         raise ValueError("Ongeldig programma.")
     result={k:raw.get(k,d) for k,d in DEFAULT_SETTINGS.items()}
+    minutes=result["manual_hold_minutes"]
+    if type(minutes) is not int or not 15<=minutes<=720 or minutes%15:
+        raise ValueError("Kies een standaardduur van 15 minuten tot 12 uur, in stappen van 15 minuten.")
     for key,domain in (("status_entity","input_select."),("vacation_entity","input_boolean.")):
         v=result[key]
         if not isinstance(v,str) or (v and (not HELPER.fullmatch(v) or not v.startswith(domain) or v not in states)):
@@ -235,6 +262,10 @@ class Planner:
                 raise RuntimeError("Ongeldige opslag; herstel een back-up. Er wordt niets overschreven.")
             self.data=loaded
         self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
+        self.data["mode"]["settings"].setdefault("manual_hold_minutes",DEFAULT_SETTINGS["manual_hold_minutes"])
+        self.data.setdefault("manual_holds",{})
+        if not isinstance(self.data["manual_holds"],dict):
+            raise RuntimeError("Ongeldige opslag van tijdelijke afwijkingen.")
         for zone in self.data["zones"].values():
             migrate_zone(zone)
         self.sync_zone_order()
@@ -297,10 +328,11 @@ class Planner:
                 if before is None or before["enabled"]!=zone["enabled"] or before["profiles"][active]!=zone["profiles"][active]:
                     self.data["applied"].pop(entity,None)
                     self.data["overrides"].pop(entity,None)
+                    self.data["manual_holds"].pop(entity,None)
                 self.save()
     def delete_zone(self,entity):
         with self.lock:
-            for k in ("zones","applied","overrides"):
+            for k in ("zones","applied","overrides","manual_holds"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
             self.sync_zone_order()
@@ -323,6 +355,7 @@ class Planner:
                     raise ValueError("Kies 15 tot 720 minuten.")
                 self.data["overrides"][ent]={"temp":temp(raw.get("temp"),*limits(state)),"until":time.time()+minutes*60}
             self.data["applied"].pop(ent,None)
+            self.data["manual_holds"].pop(ent,None)
             self.save()
     def tick(self,now=None):
         with self.lock:
@@ -337,6 +370,7 @@ class Planner:
                 self.data["mode"]["active"]=mode
                 # A switch of program is an explicit new schedule boundary.
                 self.data["overrides"].clear()
+                self.data["manual_holds"].clear()
                 self.data["applied"].clear()
                 changed=True
                 LOG.info("Actief verwarmingsprogramma: %s",mode)
@@ -345,14 +379,21 @@ class Planner:
                     self.status[ent]="Gepauzeerd"
                     continue
                 try:
-                    key,target,_=segment(z,now,mode)
+                    key,target,next_boundary=segment(z,now,mode)
                     override=self.data["overrides"].get(ent)
                     if override:
                         if override["until"]>now.timestamp():
                             key,target=f'override:{override["until"]}',override["temp"]
                         else:
                             self.data["overrides"].pop(ent,None)
+                            override=None
                             changed=True
+                    elif (self.data["applied"].get(ent)!=key
+                          and self.data["applied"].get(ent)==legacy_segment_key(z,now,mode)):
+                        # Preserve a previously applied setpoint (and any manual deviation)
+                        # when moving from daily keys to true weekly interval keys.
+                        self.data["applied"][ent]=key
+                        changed=True
                     s=states.get(ent)
                     if not s:
                         self.status[ent]="Niet beschikbaar"
@@ -361,9 +402,32 @@ class Planner:
                         self.status[ent]="Thermostaat uit / andere modus — niet aangepast"
                         continue
                     temp(target,*limits(s))
+                    actual=s["attributes"]["temperature"]
+                    holds=self.data["manual_holds"]
+                    hold=holds.get(ent)
                     if self.data["applied"].get(ent)==key:
-                        self.status[ent]="Schema actief"
-                        continue
+                        # With a real next block (or an explicit app override), the
+                        # interval identity already determines when the planner resumes.
+                        if override or next_boundary is not None or abs(actual-target)<=1e-5:
+                            if holds.pop(ent,None) is not None: changed=True
+                            self.status[ent]="Schema actief"
+                            continue
+                        # Constant program: a dashboard/HomeKit deviation gets a durable
+                        # fallback timer. Each newly detected target starts that timer anew.
+                        if hold and hold.get("key")==key and hold["until"]<=now.timestamp():
+                            holds.pop(ent,None)
+                            self.data["applied"].pop(ent,None)
+                            changed=True
+                            # Fall through to reapply; failures retry rather than starting a new timer.
+                        else:
+                            if (not hold or hold.get("key")!=key or abs(hold["temp"]-actual)>1e-5):
+                                minutes=self.data["mode"]["settings"]["manual_hold_minutes"]
+                                holds[ent]={"key":key,"temp":actual,"until":now.timestamp()+minutes*60}
+                                changed=True
+                            self.status[ent]="Schema actief"
+                            continue
+                    elif holds.pop(ent,None) is not None:
+                        changed=True
                     if abs(s["attributes"]["temperature"]-target)>1e-5:
                         self.ha.set_temp(ent,target)
                         LOG.info("Setpoint %s: %s °C",ent,target)
@@ -403,7 +467,7 @@ class Planner:
                      for ent,s in sorted(all_states.items()) if HELPER.fullmatch(ent)]
             plans = {
                 ent: plan_view(zone, states.get(ent), now, self.data["applied"].get(ent),
-                               self.data["overrides"].get(ent),active)
+                               self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent))
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
             return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),

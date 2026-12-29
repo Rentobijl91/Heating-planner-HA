@@ -12,7 +12,7 @@
 - Planning in de tijdzone van Home Assistant, in graden Celsius.
 - Een tijdvak loopt binnen één kalenderdag. Gebruik 24:00 als eindtijd; splits een tijdvak dat over middernacht loopt.
 - Onbeperkte dagelijkse planning in praktisch gebruik (maximaal 48 blokken per dag); overlap is niet toegestaan.
-- Bij een tijdgrens wordt het nieuwe setpoint toegepast. Handmatige setpointwijzigingen buiten de app mogen tot de volgende tijdgrens blijven staan. Een expliciete override via de app verloopt na de ingestelde duur.
+- Bij een echte start- of eindgrens van een tijdvak wordt het geplande setpoint toegepast. Middernacht zonder tijdvakgrens is geen reset. Handmatige setpointwijzigingen buiten de app blijven staan tot de volgende echte tijdgrens in het actieve weekprogramma. Bij een programma zonder tijdvakken geldt een instelbare standaardduur. Een expliciete override via de app verloopt na de zelfgekozen duur.
 - De app wijzigt geen HVAC-modus en schakelt de thermostaat niet zelf aan. Bij off, unavailable of een andere modus dan heat/auto wacht de app. Als de thermostaat pas later beschikbaar wordt in hetzelfde nog niet toegepaste tijdvak, probeert de planner alsnog het setpoint toe te passen.
 - App- en HA-herstarts: weekprogramma's en de laatst toegepaste tijdgrens worden opgeslagen in /data/schedules.json. Na een herstart binnen hetzelfde reeds toegepaste blok wordt een setpoint niet routinematig opnieuw gezet. Na een gemiste tijdgrens wordt het huidige programma toegepast. Verlopen tijdelijke instellingen worden opgeruimd.
 - Zomertijd: gebruikt lokale kloktijd; niet-bestaande tijdvakken kunnen worden overgeslagen en bij teruggezette klok kunnen tijdgrenzen zich herhalen.
@@ -55,3 +55,7 @@ In het weekoverzicht geven de grijze tijdvakken de basistemperatuur weer. Met de
 ## Zonevolgorde
 
 Kies bij **Mijn zones** voor **Volgorde aanpassen**. Sleep de zones met de handgreep of gebruik de pijltjes. Kies **Volgorde opslaan**. De volgorde wordt lokaal opgeslagen en geldt ook op andere apparaten. Deze instelling beïnvloedt uitsluitend de weergave. Nieuw toegevoegde zones worden achteraan geplaatst; bij verwijdering wordt de tegel automatisch uit de volgorde gehaald.
+
+## Standaardduur voor handmatige afwijkingen
+
+Open **Actief verwarmingsprogramma** en stel **Standaardduur zonder tijdvak** in (15 minuten tot 12 uur; standaard 1 uur). Sla de programma-instellingen op. Wanneer een wijziging vanuit een andere bediening bij de volgende controle wordt gedetecteerd, zoekt de planner eerst een echte start- of eindtijd van een tijdvak in het actieve weekprogramma. Als dat programma geen tijdvakken bevat, start de planner de standaardduur vanaf de eerste detectie (meestal binnen 15 seconden). Een nieuwe afwijkende temperatuur vóór het einde start de timer opnieuw. Bij een wissel van actief programma, handmatig hervatten of een expliciet gekozen tijdelijke temperatuur eindigt deze automatische terugvaltimer. De opgeslagen deadline blijft bij een herstart behouden. Een wijziging van de standaardduur geldt voor nieuwe afwijkingen, niet voor al lopende timers.

@@ -1,3 +1,9 @@
+# 0.3.5
+- Handmatige afwijkingen worden gerespecteerd tot het volgende echte tijdvak, ook na middernacht of later in de week.
+- Bij een programma zonder tijdvakken wordt na een instelbare standaardduur (standaard 1 uur) het schema hervat.
+- Hervatmomenten tonen vandaag, morgen of de datum; het einde van een nog niet bevestigde tijdelijke instelling is duidelijk een voorbeeld.
+- Lopende automatische terugvaltimers blijven na herstart bewaard.
+
 # 0.3.4
 - Zones herschikken via Volgorde aanpassen: slepen of de pijltjes gebruiken.
 - De tegelvolgorde wordt lokaal opgeslagen en gedeeld tussen apparaten; schema's en tijdelijke instellingen blijven onaangetast.

@@ -117,6 +117,7 @@ function renderMode(){
  $("modeWarning").hidden=!m.warning;$("modeWarning").textContent=m.warning||"";
  if(modeDirty)return;
  $("manualMode").value=m.settings.manual;
+ $("manualHoldMinutes").value=m.settings.manual_hold_minutes??60;renderManualHoldDuration();
  selectOptions($("statusHelper"),helperOptions("input_select",m.settings.status_entity),m.settings.status_entity);
  selectOptions($("vacationHelper"),helperOptions("input_boolean",m.settings.vacation_entity),m.settings.vacation_entity);
  updateMappings(m.settings.away_value,m.settings.vacation_value);
@@ -209,20 +210,47 @@ $("orderSave").onclick=async()=>{
  }catch(e){$("orderError").textContent=e.message;$("orderError").hidden=false}
  finally{setOrderSaving(false)}
 };
-function formatClock(date){return date.toLocaleTimeString("nl-NL",{hour:"2-digit",minute:"2-digit",...(state.timezone?{timeZone:state.timezone}:{})})}
+function formatClock(date){return date.toLocaleTimeString("nl-NL",{hour:"2-digit",minute:"2-digit",hourCycle:"h23",...(state.timezone?{timeZone:state.timezone}:{})})}
+function formatDeadline(date,reference=new Date(state.time||Date.now())){
+ const options=state.timezone?{timeZone:state.timezone}:{};
+ function dateNumber(d){
+  const parts=new Intl.DateTimeFormat("en-GB",{...options,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(d);
+  const get=type=>Number(parts.find(p=>p.type===type)?.value);
+  return Date.UTC(get("year"),get("month")-1,get("day"))/86400000;
+ }
+ const diff=dateNumber(date)-dateNumber(reference),clock=formatClock(date);
+ if(diff===0)return "vandaag om "+clock;
+ if(diff===1)return "morgen om "+clock;
+ return date.toLocaleDateString("nl-NL",{...options,weekday:"long",day:"numeric",month:"long"})+" om "+clock;
+}
 function formatDuration(m){const h=Math.floor(m/60),r=m%60;return [h?h+" uur":"",r?r+" min":""].filter(Boolean).join(" ")}
-function renderDuration(){const m=Number($("duration").value);$("durationText").textContent=formatDuration(m);$("durationEnd").textContent="Weekprogramma hervat rond "+formatClock(new Date(Date.now()+m*60000));$("duration").setAttribute("aria-valuetext",formatDuration(m));for(const b of $("quickDurations").querySelectorAll("button")){const selected=Number(b.dataset.minutes)===m;b.classList.toggle("active",selected);b.setAttribute("aria-pressed",String(selected))}}
+function renderManualHoldDuration(){const m=Number($("manualHoldMinutes").value);$("manualHoldText").textContent=formatDuration(m);$("manualHoldMinutes").setAttribute("aria-valuetext",formatDuration(m))}
+function renderDuration(){const m=Number($("duration").value);$("durationText").textContent=formatDuration(m);$("durationEnd").textContent="Na bevestigen: schema hervat "+formatDeadline(new Date(Date.now()+m*60000));$("duration").setAttribute("aria-valuetext",formatDuration(m));for(const b of $("quickDurations").querySelectorAll("button")){const selected=Number(b.dataset.minutes)===m;b.classList.toggle("active",selected);b.setAttribute("aria-pressed",String(selected))}}
+function overrideExplanation(plan){
+ if(!plan)return "Stel tijdelijk een andere temperatuur in.";
+ if(!plan.available)return "Thermostaat uit of niet beschikbaar. De planner wijzigt de HVAC-modus niet.";
+ if(plan.override_until){
+  const end=formatDeadline(new Date(plan.override_until*1000));
+  return plan.deviating?"De temperatuur wijkt af. De tijdelijke instelling loopt tot "+end+".":"Tijdelijk "+displayTemp(plan.expected)+" tot "+end+". Daarna geldt het weekprogramma weer.";
+ }
+ if(plan.deviating){
+  if(plan.next_boundary)return "Afwijking gedetecteerd. Het schema hervat "+formatDeadline(new Date(plan.next_boundary))+", bij het volgende tijdvak.";
+  if(plan.manual_until){
+   const end=new Date(plan.manual_until*1000);
+   if(end.getTime()<=new Date(state.time||Date.now()).getTime())return "De standaardduur is verlopen. Het schema wordt hervat.";
+   return "Afwijking gedetecteerd. Het schema hervat "+formatDeadline(end)+" (standaardduur).";
+  }
+  return "Afwijking gedetecteerd. De planner start binnen ongeveer 15 seconden de standaardduur van "+formatDuration(state.mode?.settings?.manual_hold_minutes??60)+".";
+ }
+ if(plan.next_boundary)return "Volgend tijdvak: "+formatDeadline(new Date(plan.next_boundary))+".";
+ return "Geen tijdvakken ingesteld. De basistemperatuur geldt de hele week.";
+}
 function renderStatus(){if(!draft)return;renderName();const e=entityFor(draft.entity);$("zoneInfo").title=draft.entity;$("zoneInfo").textContent=e?displayTemp(e.current)+" gemeten"+(state.status?.[draft.entity]?" · "+state.status[draft.entity]:""):"Thermostaat niet beschikbaar";
  const plan=state.plans?.[draft.entity],saved=state.zones.find(z=>z.entity===draft.entity);
  $("overrideSection").hidden=!saved?.enabled;$("scheduleTarget").textContent=displayTemp(plan?.scheduled);$("scheduleTarget").previousElementSibling.textContent="Volgens schema · "+(profileNames[plan?.profile]||profileNames[state.mode?.active]||"Thuis");$("actualTarget").textContent=displayTemp(e?.target);
  const chip=$("overrideBadge");chip.hidden=!plan?.deviating&&!plan?.override_until;
  chip.textContent=plan?.deviating?"Afwijking gedetecteerd":"Tijdelijk actief";chip.className="status-chip"+(plan?.deviating?" warning":"");
- const end=plan?.override_until?formatClock(new Date(plan.override_until*1000)):plan?.next_boundary?formatClock(new Date(plan.next_boundary)):"";
- if(plan?.deviating)$("overrideInfo").textContent="De ingestelde temperatuur wijkt af. De planner respecteert deze tot "+end+"; kies hieronder een eigen duur als je langer wilt afwijken.";
- else if(plan?.override_until)$("overrideInfo").textContent="Tijdelijk "+displayTemp(plan.expected)+" tot "+end+". Daarna geldt het weekprogramma weer.";
- else if(plan&&!plan.available)$("overrideInfo").textContent="Thermostaat uit of niet beschikbaar. De planner wijzigt de HVAC-modus niet.";
- else if(plan)$("overrideInfo").textContent="Volgend tijdvak om "+end+". Stel desgewenst tijdelijk een andere temperatuur in.";
- else $("overrideInfo").textContent="Stel tijdelijk een andere temperatuur in.";
+ $("overrideInfo").textContent=overrideExplanation(plan);
  bounds($("overrideTemp"),e);
  if(!document.activeElement?.matches("#overrideTemp")&&!$("overrideTemp").dataset.edited)setTemperatureInput($("overrideTemp"),e?.target??profile().base);
  $("override").disabled=!plan?.available;$("resume").disabled=!plan?.available||!(plan?.override_until||plan?.deviating);
@@ -283,10 +311,11 @@ $("theme").onclick=()=>{const root=document.documentElement;const dark=root.data
 window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
 $("retry").onclick=refresh;
 $("statusHelper").onchange=()=>{modeDirty=true;updateMappings("","")};
+$("manualHoldMinutes").oninput=()=>{modeDirty=true;renderManualHoldDuration()};
 for(const id of ["manualMode","awayValue","vacationValue","vacationHelper"])$(id).onchange=()=>{modeDirty=true};
 $("saveMode").onclick=()=>mutate(async()=>{
  if(dirty)throw Error("Sla de wijzigingen aan de zone eerst op.");
- const settings={manual:$("manualMode").value,status_entity:$("statusHelper").value,away_value:$("awayValue").value||"Afwezig",vacation_value:$("vacationValue").value,vacation_entity:$("vacationHelper").value};
+ const settings={manual:$("manualMode").value,status_entity:$("statusHelper").value,away_value:$("awayValue").value||"Afwezig",vacation_value:$("vacationValue").value,vacation_entity:$("vacationHelper").value,manual_hold_minutes:Number($("manualHoldMinutes").value)};
  if(!confirm("Deze instelling geldt voor alle actieve zones. Doorgaan?"))return;
  await request("settings",settings);modeDirty=false;await refresh();notify("Programma-instellingen opgeslagen. Binnen ongeveer 15 seconden schakelt de planner indien nodig om.")
 });
