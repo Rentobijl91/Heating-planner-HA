@@ -191,6 +191,30 @@ class Tests(unittest.TestCase):
         z["name_mode"]="other"
         with self.assertRaises(ValueError):
             self.p.update_zone(z)
+    def test_half_degree_with_whole_degree_metadata(self):
+        ent=self.z["entity"]
+        self.ha.items[0]["attributes"]["target_temp_step"]=1
+        z=self.zone_with_profiles()
+        z["profiles"]["home"]["base"]=17.5
+        z["profiles"]["home"]["days"][self.now(6).weekday()][0]["temp"]=21.5
+        z["profiles"]["away"]["base"]=16.5
+        z["profiles"]["vacation"]["base"]=14.5
+        self.p.update_zone(z)
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],(ent,21.5))
+        self.p.tick(self.now(10))
+        self.assertEqual(self.ha.calls[-1],(ent,17.5))
+        self.p.override({"entity":ent,"temp":18.5,"minutes":30})
+        self.assertEqual(self.p.data["overrides"][ent]["temp"],18.5)
+        with self.assertRaises(ValueError):
+            self.p.override({"entity":ent,"temp":30.5,"minutes":30})
+        with self.assertRaises(ValueError):
+            self.p.override({"entity":ent,"temp":18.25,"minutes":30})
+    def test_preserve_finer_device_step(self):
+        self.ha.items[0]["attributes"]["target_temp_step"]=.1
+        self.z["base"]=17.3
+        self.p.update_zone(self.z)
+        self.assertEqual(self.p.snapshot()["zones"][0]["profiles"]["home"]["base"],17.3)
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

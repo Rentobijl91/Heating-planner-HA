@@ -1,3 +1,8 @@
+# 0.3.2
+- Basistemperatuur zichtbaar in de grijze tijdvakken van het weekoverzicht en in de legenda.
+- Temperatuurvelden met plus- en minknoppen per 0,5 °C en invoer met decimale komma of punt.
+- Halve graden toegestaan in alle programma's en tijdelijke instellingen; minimum en maximum van de thermostaat blijven gelden.
+
 # 0.3.1
 - Korte automatische zonenamen: dubbele namen en het achtervoegsel "lokaal" worden bij import en weergave opgeschoond.
 - Eigen zonenamen behouden; bij Basisinstellingen is de automatische naam in- en uit te schakelen.

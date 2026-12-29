@@ -34,8 +34,12 @@ def temp(value, minimum=5, maximum=30, step=.5):
         raise ValueError("Ongeldige temperatuur.")
     if not minimum <= value <= maximum:
         raise ValueError(f"Temperatuur moet tussen {minimum:g} en {maximum:g} °C liggen.")
-    if abs((value-minimum)/step - round((value-minimum)/step)) > 1e-6:
-        raise ValueError(f"Gebruik temperatuurstappen van {step:g} °C.")
+    # Allow half-degree setpoints even if a climate entity advertises coarser UI steps.
+    # Preserve previously supported finer increments as well, without changing range limits.
+    on_half_degree = abs(value*2 - round(value*2)) <= 1e-6
+    on_device_step = abs((value-minimum)/step - round((value-minimum)/step)) <= 1e-6
+    if not on_half_degree and not on_device_step:
+        raise ValueError(f"Gebruik halve graden of temperatuurstappen van {step:g} °C.")
     return float(value)
 
 def valid_climate(state):

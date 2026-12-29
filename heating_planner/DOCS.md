@@ -47,3 +47,7 @@ De HTML, CSS en JavaScript worden in één antwoord geladen, met een veilige Ing
 ## Zonenamen
 
 Standaard volgt de zonenaam de Home Assistant-naam, zonder dubbele voorvoegsels en het achtervoegsel "lokaal" of "local". Bij **Basisinstellingen** kun je **Naam uit Home Assistant** uitzetten en een eigen naam opslaan. Een naamswijziging verandert het entity-ID, de schema's en tijdelijke instellingen niet. Bij oudere zones wordt een opgeslagen naam die gelijk is aan de oorspronkelijke of opgeschoonde Home Assistant-naam als automatisch beschouwd; andere namen blijven eigen namen.
+
+## Temperatuur invoeren
+
+In het weekoverzicht geven de grijze tijdvakken de basistemperatuur weer. Met de plus- en minknoppen wijzig je de temperatuur met 0,5 °C. Je kunt ook rechtstreeks een temperatuur met komma of punt invoeren. De planner laat halve graden toe, ook als Home Assistant een grotere stap meldt. De thermostaat moet de gevraagde temperatuur wel kunnen verwerken; apparaten die alleen hele graden ondersteunen kunnen afronden of een fout teruggeven. De minimale en maximale temperatuur blijven van toepassing.
