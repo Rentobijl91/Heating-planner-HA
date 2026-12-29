@@ -465,6 +465,113 @@ class Tests(unittest.TestCase):
         self.assertNotIn(ent,self.p.data["pending_resumes"])
         self.assertEqual(self.ha.calls[-1],(ent,19))
 
+    def test_temporary_away_immediate_and_expiry(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z)
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        start=self.now(17,5);self.p.current=lambda:start
+        self.p.tick(start)
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],16)
+        result=self.p.override({"entity":ent,"temp":18.5,"minutes":60})
+        self.assertEqual(result["temporary_state"],"pending")
+        self.assertEqual(result["until"],self.now(18,5).timestamp())
+        self.assertEqual(self.ha.calls[-1],(ent,18.5))
+        view=self.p.snapshot()["plans"][ent]
+        self.assertEqual((view["actual"],view["expected"],view["scheduled"]),(18.5,18.5,16))
+        self.assertEqual(view["temporary_state"],"pending")
+        self.p.tick(start+dt.timedelta(seconds=15))
+        self.assertIsNone(self.p.snapshot()["plans"][ent]["temporary_state"])
+        calls=len(self.ha.calls)
+        self.p.tick(self.now(18,4))
+        self.assertEqual(len(self.ha.calls),calls)
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],18.5)
+        self.p.tick(self.now(18,5))
+        self.assertEqual(self.ha.calls[-1],(ent,16))
+        self.assertNotIn(ent,self.p.data["overrides"])
+
+    def test_temporary_reasserts_existing_value_and_retries_reversion(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z);self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        start=self.now(17,5);self.p.current=lambda:start
+        self.p.tick(start)
+        # HA reports the user's target, but the device may revert before next poll.
+        self.ha.items[0]["attributes"]["temperature"]=18.5
+        calls=len(self.ha.calls)
+        self.p.override({"entity":ent,"temp":18.5,"minutes":60})
+        self.assertEqual(self.ha.calls[calls:],[(ent,18.5)])
+        self.ha.items[0]["attributes"]["temperature"]=16
+        self.p.tick(start+dt.timedelta(seconds=15))
+        self.assertEqual(self.ha.calls[calls:],[(ent,18.5),(ent,18.5)])
+        self.p.tick(start+dt.timedelta(seconds=30))
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+        # Once confirmed, an intentional HomeKit change is still respected.
+        self.ha.items[0]["attributes"]["temperature"]=19
+        self.p.tick(start+dt.timedelta(seconds=45))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],19)
+
+    def test_temporary_during_helper_transition(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z)
+        start=self.now(17,5);self.p.current=lambda:start
+        self.p.tick(start)
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        self.p.override({"entity":ent,"temp":18.5,"minutes":60})
+        self.assertEqual(self.p.data["overrides"][ent]["profile"],"away")
+        self.p.tick(start+dt.timedelta(seconds=15))
+        self.assertEqual(self.p.data["mode"]["active"],"away")
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],18.5)
+        self.assertIn(ent,self.p.data["overrides"])
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+        # A subsequent real program switch still takes precedence.
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"vacation"})
+        self.p.tick(start+dt.timedelta(seconds=30))
+        self.assertNotIn(ent,self.p.data["overrides"])
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],14)
+
+    def test_temporary_bounded_failure_and_resume(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z);self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        start=self.now(17,5);self.p.current=lambda:start
+        self.p.tick(start)
+        calls=len(self.ha.calls)
+        self.ha.set_temp=lambda entity,value:self.ha.calls.append((entity,value))
+        self.p.override({"entity":ent,"temp":18.5,"minutes":60})
+        p=Planner(self.ha,self.path);p.current=lambda:start
+        for sec in (15,30,45,60,75):
+            p.tick(start+dt.timedelta(seconds=sec))
+        self.assertEqual(self.ha.calls[calls:],[(ent,18.5)]*3)
+        view=p.snapshot()["plans"][ent]
+        self.assertEqual(view["temporary_state"],"failed")
+        self.assertIsNone(view["resume_state"])
+        self.assertEqual(view["actual"],16)
+        self.assertEqual(view["expected"],18.5)
+        self.assertEqual(p.override({"entity":ent,"clear":True})["resume_state"],"confirmed")
+        self.assertNotIn(ent,p.data["overrides"])
+        self.assertNotIn(ent,p.data["pending_resumes"])
+
+    def test_temporary_expired_request_never_retried(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z);self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        start=self.now(17,5);self.p.current=lambda:start
+        self.p.tick(start)
+        self.ha.set_temp=lambda entity,value:self.ha.calls.append((entity,value))
+        self.p.override({"entity":ent,"temp":18.5,"minutes":15})
+        calls=len(self.ha.calls)
+        self.p.tick(self.now(17,20))
+        self.assertNotIn(ent,self.p.data["pending_resumes"])
+        self.assertNotIn(ent,self.p.data["overrides"])
+        self.assertEqual(len(self.ha.calls),calls)
+
+    def test_temporary_unavailable_does_not_replace_timer(self):
+        z=self.zone_with_profiles();ent=z["entity"]
+        self.p.update_zone(z);self.p.current=lambda:self.now(17,5)
+        self.p.override({"entity":ent,"temp":18.5,"minutes":60})
+        before=deepcopy(self.p.data["overrides"][ent])
+        self.ha.items[0]["state"]="off"
+        with self.assertRaises(ValueError):
+            self.p.override({"entity":ent,"temp":20,"minutes":30})
+        self.assertEqual(self.p.data["overrides"][ent],before)
+
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

@@ -1,5 +1,5 @@
 name: Heating Planner
-version: "0.3.6"
+version: "0.3.7"
 slug: heating_planner
 description: Lokale weekplanning voor de thermostaten van Home Assistant (bèta)
 url: https://github.com/Rentobijl91/Heating-planner-HA

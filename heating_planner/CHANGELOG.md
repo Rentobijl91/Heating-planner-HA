@@ -1,3 +1,9 @@
+# 0.3.7
+- Tijdelijk instellen stuurt de gekozen temperatuur direct, ook als Home Assistant die al meldt.
+- De planner controleert de terugmelding bij de volgende controle en probeert maximaal drie keer; een mislukte tijdelijke instelling is zichtbaar.
+- Een tijdelijke instelling die net na een wisseling van huisstatus is aangevraagd, blijft geldig voor het nieuwe programma.
+- Tijdens de bevestiging blijft de gekozen temperatuur in het invoerveld staan; het werkelijke setpoint blijft apart zichtbaar.
+
 # 0.3.6
 - Schema hervatten stuurt de geplande temperatuur direct naar de gekozen thermostaat.
 - Hervatten wordt pas bevestigd als Home Assistant het juiste setpoint terugmeldt; bij uitblijvende bevestiging volgen maximaal drie pogingen.

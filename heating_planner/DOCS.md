@@ -27,7 +27,7 @@ Bekijk de app-log bij API-fouten. Stop de app om alle verdere planning te stoppe
 
 ## Tijdelijk verwarmen
 
-Op de actieve zone zie je de geplande en werkelijk ingestelde temperatuur. Stel een temperatuur en duur in met de slider (15 minuten tot 12 uur, per 15 minuten) of de snelknoppen. Bevestig met **Tijdelijk instellen**. Na de timer hervat het actuele programma.
+Op de actieve zone zie je de geplande en werkelijk ingestelde temperatuur. Stel een temperatuur en duur in met de slider (15 minuten tot 12 uur, per 15 minuten) of de snelknoppen. Bevestig met **Tijdelijk instellen**. De planner vraagt de gekozen temperatuur meteen aan (ook als Home Assistant deze al meldt) en controleert de terugmelding bij de volgende controle. Er volgen maximaal drie pogingen, met een zichtbare melding zolang het setpoint nog niet is bevestigd. Na de timer hervat het actuele programma. Een startverzoek dat al voor het nieuw gekozen programma is gedaan, wordt niet gewist wanneer de planner de programmakeuze bij zijn volgende controle verwerkt.
 
 Een verschil tussen het reeds toegepaste setpoint en het actuele setpoint wordt getoond als **Afwijking gedetecteerd**. De planner kan niet zien of een wijziging afkomstig is van HomeKit, Tado, een dashboard of een andere automatisering. Bij zo'n afwijking kun je de actuele temperatuur kiezen voor een nieuwe tijdelijke duur, of meteen **Schema hervatten** kiezen. Handmatige afwijkingen worden niet automatisch geforceerd gecorrigeerd vóór de volgende tijdgrens of het einde van een expliciete override.
 

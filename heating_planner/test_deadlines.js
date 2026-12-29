@@ -28,3 +28,12 @@ assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,de
 assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,resume_state:"pending",resume_target:17}),/wacht op bevestiging/);
 assert.match(ctx.overrideExplanation({available:true,actual:17.5,scheduled:17,resume_state:"failed",resume_target:17}),/niet bevestigd/);
 console.log("Alle tests voor hervatknop en bevestigingsstatus geslaagd.");
+const temporary={available:true,actual:16,expected:18.5,scheduled:16,override_until:d("2026-12-29T15:33:00+01:00").getTime()/1000};
+assert.match(ctx.overrideExplanation({...temporary,temporary_state:"pending"}),/wacht op bevestiging/);
+assert.match(ctx.overrideExplanation({...temporary,temporary_state:"failed"}),/niet bevestigd/);
+assert.equal(ctx.overrideInputValue({...temporary,temporary_state:"pending"},16,16),18.5);
+assert.equal(ctx.overrideInputValue({...temporary,temporary_state:"failed"},16,16),18.5);
+assert.equal(ctx.overrideInputValue({...temporary,deviating:true},19,16),19);
+assert.equal(ctx.overrideInputValue(null,16,19),16);
+assert.equal(ctx.canResume({...temporary,temporary_state:"pending"}),true);
+console.log("Alle tests voor tijdelijke instelwaarde en bevestiging geslaagd.");

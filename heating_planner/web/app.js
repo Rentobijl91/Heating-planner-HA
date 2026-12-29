@@ -228,6 +228,9 @@ function renderManualHoldDuration(){const m=Number($("manualHoldMinutes").value)
 function renderDuration(){const m=Number($("duration").value);$("durationText").textContent=formatDuration(m);$("durationEnd").textContent="Na bevestigen: schema hervat "+formatDeadline(new Date(Date.now()+m*60000));$("duration").setAttribute("aria-valuetext",formatDuration(m));for(const b of $("quickDurations").querySelectorAll("button")){const selected=Number(b.dataset.minutes)===m;b.classList.toggle("active",selected);b.setAttribute("aria-pressed",String(selected))}}
 function scheduleMismatch(plan){return Number.isFinite(plan?.actual)&&Number.isFinite(plan?.scheduled)&&Math.abs(plan.actual-plan.scheduled)>1e-5}
 function canResume(plan){return !!(plan?.available&&plan.resume_state!=="pending"&&(plan.resume_state==="failed"||plan.override_until||plan.deviating||scheduleMismatch(plan)))}
+function overrideInputValue(plan,actual,base){
+ return plan?.override_until&&!plan.deviating&&Number.isFinite(plan.expected)?plan.expected:actual??base;
+}
 function overrideExplanation(plan){
  if(!plan)return "Stel tijdelijk een andere temperatuur in.";
  if(!plan.available)return "Thermostaat uit of niet beschikbaar. De planner wijzigt de HVAC-modus niet.";
@@ -235,6 +238,8 @@ function overrideExplanation(plan){
  if(plan.resume_state==="failed")return "Hervatten niet bevestigd. Home Assistant meldt nog "+displayTemp(plan.actual)+" in plaats van "+displayTemp(plan.resume_target)+". Probeer opnieuw of controleer de thermostaat.";
  if(plan.override_until){
   const end=formatDeadline(new Date(plan.override_until*1000));
+  if(plan.temporary_state==="pending")return "Tijdelijk "+displayTemp(plan.expected)+" aangevraagd tot "+end+". De planner wacht op bevestiging van Home Assistant.";
+  if(plan.temporary_state==="failed")return "Tijdelijke instelling niet bevestigd. Home Assistant meldt "+displayTemp(plan.actual)+" in plaats van "+displayTemp(plan.expected)+". Probeer opnieuw of controleer de thermostaat.";
   return plan.deviating?"De temperatuur wijkt af. De tijdelijke instelling loopt tot "+end+".":"Tijdelijk "+displayTemp(plan.expected)+" tot "+end+". Daarna geldt het weekprogramma weer.";
  }
  if(plan.deviating){
@@ -253,14 +258,14 @@ function overrideExplanation(plan){
 function renderStatus(){if(!draft)return;renderName();const e=entityFor(draft.entity);$("zoneInfo").title=draft.entity;$("zoneInfo").textContent=e?displayTemp(e.current)+" gemeten"+(state.status?.[draft.entity]?" · "+state.status[draft.entity]:""):"Thermostaat niet beschikbaar";
  const plan=state.plans?.[draft.entity],saved=state.zones.find(z=>z.entity===draft.entity);
  $("overrideSection").hidden=!saved?.enabled;$("scheduleTarget").textContent=displayTemp(plan?.scheduled);$("scheduleTarget").previousElementSibling.textContent="Volgens schema · "+(profileNames[plan?.profile]||profileNames[state.mode?.active]||"Thuis");$("actualTarget").textContent=displayTemp(e?.target);
- const chip=$("overrideBadge"),resumeState=plan?.resume_state;
- const unconfirmed=resumeState==="failed"||(!plan?.override_until&&scheduleMismatch(plan)&&!plan?.deviating&&resumeState!=="pending");
- chip.hidden=!resumeState&&!plan?.deviating&&!plan?.override_until&&!unconfirmed;
- chip.textContent=resumeState==="pending"?"Hervatten bezig":resumeState==="failed"?"Niet bevestigd":plan?.deviating?"Afwijking gedetecteerd":unconfirmed?"Nog niet toegepast":"Tijdelijk actief";
+ const chip=$("overrideBadge"),resumeState=plan?.resume_state,tempState=plan?.temporary_state;
+ const unconfirmed=tempState==="failed"||resumeState==="failed"||(!plan?.override_until&&scheduleMismatch(plan)&&!plan?.deviating&&resumeState!=="pending");
+ chip.hidden=!tempState&&!resumeState&&!plan?.deviating&&!plan?.override_until&&!unconfirmed;
+ chip.textContent=resumeState==="pending"?"Hervatten bezig":resumeState==="failed"||tempState==="failed"?"Niet bevestigd":tempState==="pending"?"Tijdelijk instellen…":plan?.deviating?"Afwijking gedetecteerd":unconfirmed?"Nog niet toegepast":"Tijdelijk actief";
  chip.className="status-chip"+(plan?.deviating||unconfirmed?" warning":"");
  $("overrideInfo").textContent=overrideExplanation(plan);
  bounds($("overrideTemp"),e);
- if(!document.activeElement?.matches("#overrideTemp")&&!$("overrideTemp").dataset.edited)setTemperatureInput($("overrideTemp"),e?.target??profile().base);
+ if(!document.activeElement?.matches("#overrideTemp")&&!$("overrideTemp").dataset.edited)setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));
  $("override").disabled=!plan?.available;$("resume").disabled=!canResume(plan);
  $("resume").textContent=resumeState==="pending"?"Hervatten…":resumeState==="failed"?"Opnieuw hervatten":"Schema hervatten";
  renderDuration();
@@ -295,7 +300,7 @@ function renderDay(){if(!draft)return;$("dayTitle").textContent=days[selectedDay
  inp.type="text";inp.inputMode="text";inp.placeholder="uu:mm";inp.maxLength=5;inp.value=b[key]===null?"":timeText(b[key]);inp.setAttribute("pattern","(?:[01][0-9]|2[0-3]):[0-5][0-9]"+(key==="end"?"|24:00":""));if(key==="start")inp.id="block-"+j;
  inp.oninput=()=>{b[key]=parseTime(inp.value);mark();renderWeek()};l.append(inp);return l}
  row.append(field("Van","start"),field("Tot","end"),field("°C","temp"));const del=node("button","×","danger secondary");del.setAttribute("aria-label","Verwijder tijdvak");del.onclick=()=>{profile().days[selectedDay].splice(j,1);mark();renderDay();renderWeek()};row.append(del);wrap.append(row)})}
-function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);$("save").textContent=dirty?"Opslaan *":"Opslaan";$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),e?.target??profile().base);renderStatus();renderProfileTabs();renderWeek();renderDay()}
+function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);$("save").textContent=dirty?"Opslaan *":"Opslaan";$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
 function openAdd(){if(!canLeave())return;const choices=state.entities.filter(e=>!state.zones.some(z=>z.entity===e.entity));if(!choices.length){notify("Geen ongebruikte verwarmingszones beschikbaar.",true);return}$("entity").replaceChildren();choices.forEach(e=>{const o=node("option",cleanFriendlyName(e.name,e.entity)+" · "+e.entity);o.value=e.entity;$("entity").append(o)});$("addDialog").showModal()}
 $("add").onclick=openAdd;$("emptyAdd").onclick=openAdd;
 $("addDialog").addEventListener("close",()=>{if($("addDialog").returnValue==="default"){const e=entityFor($("entity").value);if(e){setDraft(makeDraft(e));mark()}}});
@@ -314,7 +319,24 @@ $("remove").onclick=()=>mutate(async()=>{if(!confirm("Zone verwijderen? De huidi
 setupTemperatureInput($("overrideTemp"),"Tijdelijke temperatuur",()=>{$("overrideTemp").dataset.edited="true"});
 $("duration").oninput=renderDuration;
 for(const b of $("quickDurations").querySelectorAll("button"))b.onclick=()=>{$("duration").value=b.dataset.minutes;renderDuration()};
-$("override").onclick=()=>mutate(async()=>{if(dirty)throw Error("Sla het weekprogramma eerst op.");const value=parseTemperature($("overrideTemp").value);if(value===null)throw Error("Vul een geldige temperatuur in.");await request("override",{entity:draft.entity,temp:value,minutes:Number($("duration").value)});$("overrideTemp").dataset.edited="";await refresh();notify("Tijdelijke instelling opgeslagen.")});
+$("override").onclick=()=>mutate(async()=>{
+ if(dirty)throw Error("Sla het weekprogramma eerst op.");
+ const value=parseTemperature($("overrideTemp").value),entity=draft.entity;
+ if(value===null)throw Error("Vul een geldige temperatuur in.");
+ $("override").disabled=true;
+ try{
+  const result=await request("override",{entity,temp:value,minutes:Number($("duration").value)});
+  resumeCheckingUntil=Date.now()+60000;
+  if(draft?.entity===entity){
+   // Keep the submitted value while a fresh HA state is being read.
+   setTemperatureInput($("overrideTemp"),result.target??value);
+   $("overrideTemp").dataset.edited="true";
+  }
+  await refresh();
+  if(draft?.entity===entity){$("overrideTemp").dataset.edited="";} 
+  notify(result.temporary_state==="confirmed"?"Tijdelijke instelling bevestigd door Home Assistant.":"Tijdelijke instelling aangevraagd; bevestiging wordt afgewacht.");
+ }finally{if(draft?.entity===entity)$("override").disabled=!state.plans?.[entity]?.available}
+});
 $("resume").onclick=()=>mutate(async()=>{
  if(dirty)throw Error("Sla het weekprogramma eerst op.");
  $("resume").disabled=true;
@@ -339,5 +361,5 @@ $("saveMode").onclick=()=>mutate(async()=>{
 });
 window.addEventListener("pageshow",()=>refresh());
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
-refresh();setInterval(()=>{if((loading||Date.now()<resumeCheckingUntil||Object.values(state.plans||{}).some(p=>p.resume_state==="pending"))&&!document.hidden)refresh()},5000);setInterval(()=>{if(!document.hidden)refresh()},20000);
+refresh();setInterval(()=>{if((loading||Date.now()<resumeCheckingUntil||Object.values(state.plans||{}).some(p=>p.resume_state==="pending"||p.temporary_state==="pending"))&&!document.hidden)refresh()},5000);setInterval(()=>{if(!document.hidden)refresh()},20000);
 

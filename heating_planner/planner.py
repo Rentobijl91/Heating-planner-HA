@@ -151,6 +151,9 @@ def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None
                     isinstance(actual, (float, int)) and abs(actual - target) > 1e-5)
     manual_until=(manual_hold["until"] if manual_hold and not override and next_boundary is None
                   and manual_hold.get("key")==key and mismatch else None)
+    pending = pending_resume if pending_resume and pending_resume.get("key")==effective_key else None
+    temporary = pending if pending and pending.get("kind")=="temporary" else None
+    resume = pending if pending and not temporary else None
     return {
         "profile": mode,
         "scheduled": scheduled,
@@ -159,8 +162,10 @@ def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None
         "next_boundary": next_boundary.isoformat() if next_boundary else None,
         "override_until": override["until"] if override else None,
         "manual_until": manual_until,
-        "resume_state": ("failed" if pending_resume.get("failed") else "pending") if pending_resume else None,
-        "resume_target": pending_resume["target"] if pending_resume else None,
+        "resume_state": ("failed" if resume.get("failed") else "pending") if resume else None,
+        "resume_target": resume["target"] if resume else None,
+        "temporary_state": ("failed" if temporary.get("failed") else "pending") if temporary else None,
+        "temporary_target": temporary["target"] if temporary else None,
         "deviating": mismatch,
         "applied": applied_now,
         "available": available,
@@ -348,7 +353,7 @@ class Planner:
     def _confirm_resume(self,ent,key):
         self.data["applied"][ent]=key
         self.data["pending_resumes"].pop(ent,None)
-        self.status[ent]="Schema actief"
+        self.status[ent]="Tijdelijk actief" if key.startswith("override:") else "Schema actief"
     @staticmethod
     def _resume_matches(state,target):
         actual=state.get("attributes",{}).get("temperature") if state else None
@@ -358,19 +363,26 @@ class Planner:
         """Wait for actual HA state; retry a bounded number of writes, never claim success early."""
         pending=self.data["pending_resumes"][ent]
         target,key=pending["target"],pending["key"]
-        if self._resume_matches(state,target):
+        action="Tijdelijk instellen" if pending.get("kind")=="temporary" else "Hervatten"
+        # Temporary requests explicitly reassert the chosen temperature, even if HA
+        # reports it already. Verify again on the next polling cycle: some integrations
+        # optimistically echo a new setpoint before the device has accepted it.
+        temporary=pending.get("kind")=="temporary"
+        first_temporary=temporary and pending["attempts"]==0
+        settling=temporary and pending["attempts"]>0 and now.timestamp()<pending["retry_at"]
+        if not first_temporary and not settling and self._resume_matches(state,target):
             self._confirm_resume(ent,key)
             return True
         if pending.get("failed"):
-            self.status[ent]="Hervatten niet bevestigd"
+            self.status[ent]=action+" niet bevestigd"
             return False
-        self.status[ent]="Hervatten bezig"
+        self.status[ent]=action+" bezig"
         if now.timestamp()<pending["retry_at"]:
             return False
         if pending["attempts"]>=RESUME_MAX_ATTEMPTS:
             pending["failed"]=True
-            self.status[ent]="Hervatten niet bevestigd"
-            LOG.warning("Hervatten %s: setpoint %s °C niet bevestigd",ent,target)
+            self.status[ent]=action+" niet bevestigd"
+            LOG.warning("%s %s: setpoint %s °C niet bevestigd",action,ent,target)
             return True
         pending["attempts"]+=1
         pending["retry_at"]=now.timestamp()+RESUME_RETRY_SECONDS
@@ -378,13 +390,13 @@ class Planner:
         self.save()
         try:
             self.ha.set_temp(ent,target)
-            LOG.info("Hervatten %s: setpoint %s °C aangevraagd (poging %s)",ent,target,pending["attempts"])
+            LOG.info("%s %s: setpoint %s °C aangevraagd (poging %s)",action,ent,target,pending["attempts"])
             if verify_immediately:
                 current=self.read_states().get(ent)
-                if self._resume_matches(current,target):
+                if not temporary and self._resume_matches(current,target):
                     self._confirm_resume(ent,key)
         except Exception as e:
-            LOG.warning("Hervatten %s: %s",ent,type(e).__name__)
+            LOG.warning("%s %s: %s",action,ent,type(e).__name__)
         return True
     def resume_zone(self,ent):
         """Explicit resume only affects the requested thermostat, using the active helper program."""
@@ -416,19 +428,26 @@ class Planner:
                 raise ValueError("Activeer eerst het weekprogramma.")
             if raw.get("clear") is True:
                 return self.resume_zone(ent)
-            self.current()
-            state=self.read_states().get(ent)
-            if not state:
-                raise ValueError("Thermostaat is niet beschikbaar.")
+            now=self.current()
+            all_states=self.all_states()
+            state=all_states.get(ent)
+            if not state or not valid_climate(state) or state.get("state") not in ("heat","auto"):
+                raise ValueError("Thermostaat uit of niet beschikbaar. Tijdelijk instellen is nog niet uitgevoerd.")
             minutes=raw.get("minutes")
             if type(minutes) is not int or not 15<=minutes<=720:
                 raise ValueError("Kies 15 tot 720 minuten.")
-            self.data["overrides"][ent]={"temp":temp(raw.get("temp"),*limits(state)),"until":time.time()+minutes*60}
+            target=temp(raw.get("temp"),*limits(state))
+            until=now.timestamp()+minutes*60
+            mode,_=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
+            self.data["overrides"][ent]={"temp":target,"until":until,"profile":mode}
             self.data["applied"].pop(ent,None)
             self.data["manual_holds"].pop(ent,None)
-            self.data["pending_resumes"].pop(ent,None)
+            self.data["pending_resumes"][ent]={"kind":"temporary","key":f"override:{until}","target":target,
+                                                "attempts":0,"retry_at":now.timestamp(),"failed":False}
+            self._process_resume(ent,state,now,verify_immediately=True)
             self.save()
-            return {}
+            return {"temporary_state":"pending" if ent in self.data["pending_resumes"] else "confirmed",
+                    "target":target,"until":until}
     def tick(self,now=None):
         with self.lock:
             if not any(z["enabled"] for z in self.data["zones"].values()):
@@ -441,9 +460,14 @@ class Planner:
             if mode!=self.data["mode"]["active"]:
                 self.data["mode"]["active"]=mode
                 # A switch of program is an explicit new schedule boundary.
-                self.data["overrides"].clear()
+                # A temporary request already made for this newly resolved mode survives:
+                # the helper may have switched just before the scheduler noticed it.
+                keep={ent:o for ent,o in self.data["overrides"].items()
+                      if o.get("profile")==mode and o["until"]>now.timestamp()}
+                self.data["overrides"]=keep
                 self.data["manual_holds"].clear()
-                self.data["applied"].clear()
+                self.data["applied"]={ent:key for ent,key in self.data["applied"].items()
+                                      if ent in keep and key==f'override:{keep[ent]["until"]}'}
                 changed=True
                 LOG.info("Actief verwarmingsprogramma: %s",mode)
             for ent,z in self.data["zones"].items():
@@ -490,7 +514,7 @@ class Planner:
                         # interval identity already determines when the planner resumes.
                         if override or next_boundary is not None or abs(actual-target)<=1e-5:
                             if holds.pop(ent,None) is not None: changed=True
-                            self.status[ent]="Schema actief"
+                            self.status[ent]="Tijdelijk actief" if override else "Schema actief"
                             continue
                         # Constant program: a dashboard/HomeKit deviation gets a durable
                         # fallback timer. Each newly detected target starts that timer anew.
@@ -513,7 +537,7 @@ class Planner:
                         LOG.info("Setpoint %s: %s °C",ent,target)
                     self.data["applied"][ent]=key
                     changed=True
-                    self.status[ent]="Schema actief"
+                    self.status[ent]="Tijdelijk actief" if override else "Schema actief"
                 except Exception as e:
                     self.status[ent]="Setpoint niet toegepast; volgende poging automatisch."
                     LOG.warning("%s: %s",ent,type(e).__name__)
