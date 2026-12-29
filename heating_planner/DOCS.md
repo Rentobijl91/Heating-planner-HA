@@ -51,3 +51,7 @@ Standaard volgt de zonenaam de Home Assistant-naam, zonder dubbele voorvoegsels 
 ## Temperatuur invoeren
 
 In het weekoverzicht geven de grijze tijdvakken de basistemperatuur weer. Met de plus- en minknoppen wijzig je de temperatuur met 0,5 °C. Je kunt ook rechtstreeks een temperatuur met komma of punt invoeren. De planner laat halve graden toe, ook als Home Assistant een grotere stap meldt. De thermostaat moet de gevraagde temperatuur wel kunnen verwerken; apparaten die alleen hele graden ondersteunen kunnen afronden of een fout teruggeven. De minimale en maximale temperatuur blijven van toepassing.
+
+## Zonevolgorde
+
+Kies bij **Mijn zones** voor **Volgorde aanpassen**. Sleep de zones met de handgreep of gebruik de pijltjes. Kies **Volgorde opslaan**. De volgorde wordt lokaal opgeslagen en geldt ook op andere apparaten. Deze instelling beïnvloedt uitsluitend de weergave. Nieuw toegevoegde zones worden achteraan geplaatst; bij verwijdering wordt de tegel automatisch uit de volgorde gehaald.

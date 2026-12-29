@@ -1,3 +1,7 @@
+# 0.3.4
+- Zones herschikken via Volgorde aanpassen: slepen of de pijltjes gebruiken.
+- De tegelvolgorde wordt lokaal opgeslagen en gedeeld tussen apparaten; schema's en tijdelijke instellingen blijven onaangetast.
+
 # 0.3.3
 - Nieuw eigen Heating Planner-icoon voor de App Store en de webinterface, in Home Assistant-blauw.
 - Herkenbaar thermostaaticoontje in het zijmenu.

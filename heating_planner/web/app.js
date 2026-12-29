@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const days=["Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag","Zaterdag","Zondag"];
 const clone=x=>JSON.parse(JSON.stringify(x));
 const profileNames={home:"Thuis",away:"Afwezig",vacation:"Vakantie"};
+let orderDraft=[],orderSaving=false;
 let state={zones:[],entities:[],helpers:[]}, draft=null, selectedDay=0, selectedProfile="home", dirty=false, busy=false, loading=true, inFlight=false, modeDirty=false;
 const prefix=document.querySelector('meta[name=ingress-prefix]').content||location.pathname.match(/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+/)?.[0]||"";
 function profile(){return draft.profiles[selectedProfile]}
@@ -131,8 +132,83 @@ function renderProfileTabs(){
  }
  $("profileHint").textContent=selectedProfile===active?"Actief programma":"Je bewerkt "+profileNames[selectedProfile];
 }
-function renderZones(){$("zones").replaceChildren();$("empty").hidden=!!draft||state.zones.length>0;
+function renderZones(){$("zones").replaceChildren();$("empty").hidden=!!draft||state.zones.length>0;$("reorder").disabled=state.zones.length<2;
  for(const z of state.zones){const ent=entityFor(z.entity),b=node("button",null,"zone"+(draft?.entity===z.entity?" selected":""));b.type="button";b.append(node("strong",zoneLabel(draft?.entity===z.entity?draft:z)),node("span",displayTemp(ent?.current),"temp"),node("span",(z.enabled?"Schema actief":"Gepauzeerd")+" · setpoint "+displayTemp(ent?.target),"muted"));b.onclick=()=>{if(canLeave())setDraft(z)};$("zones").append(b)}}
+function moveOrderItem(order,from,to){
+ if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=order.length||to>=order.length||from===to)return [...order];
+ const next=[...order];next.splice(to,0,next.splice(from,1)[0]);return next;
+}
+function orderedZones(zones,order){
+ const byId=new Map(zones.map(z=>[z.entity,z]));
+ const result=[];
+ for(const id of order){if(byId.has(id)){result.push(byId.get(id));byId.delete(id)}}
+ return result.concat([...byId.values()]);
+}
+function orderTargetIndex(rows,y){
+ const i=rows.findIndex(row=>y<row.getBoundingClientRect().bottom);
+ return i<0?rows.length-1:i;
+}
+function renderOrderList(focusIndex=-1,focusDirection=0){
+ const list=$("orderList");list.replaceChildren();
+ for(const [i,id] of orderDraft.entries()){
+  const z=state.zones.find(z=>z.entity===id),name=z?zoneLabel(z):id;
+  const row=node("div",null,"order-row");row.setAttribute("role","listitem");
+  const handle=node("span","⠿","order-handle");handle.title="Sleep om te verplaatsen";handle.setAttribute("aria-hidden","true");
+  let pointer=null,target=i;
+  function paintTarget(event){
+   const rows=[...list.children],rect=list.getBoundingClientRect();
+   if(event.clientY<rect.top+24)list.scrollTop-=12;
+   else if(event.clientY>rect.bottom-24)list.scrollTop+=12;
+   target=orderTargetIndex(rows,event.clientY);
+   rows.forEach((r,j)=>{r.classList.toggle("drop-before",j===target&&target<i);r.classList.toggle("drop-after",j===target&&target>i)});
+  }
+  handle.onpointerdown=event=>{
+   if(orderSaving||pointer!==null||event.button!==0)return;
+   event.preventDefault();pointer=event.pointerId;target=i;handle.setPointerCapture(pointer);row.classList.add("dragging");
+  };
+  handle.onpointermove=event=>{if(pointer===event.pointerId)paintTarget(event)};
+  function finishDrag(event,commit){
+   if(pointer!==event.pointerId)return;
+   if(commit)paintTarget(event);
+   pointer=null;row.classList.remove("dragging");
+   for(const r of list.children)r.classList.remove("drop-before","drop-after");
+   if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId);
+   if(commit&&target!==i&&!orderSaving){orderDraft=moveOrderItem(orderDraft,i,target);renderOrderList()}
+  }
+  handle.onpointerup=event=>finishDrag(event,true);
+  handle.onpointercancel=event=>finishDrag(event,false);
+  handle.onlostpointercapture=event=>finishDrag(event,false);
+  const title=node("span",name,"order-name");
+  function arrow(direction){
+   const b=node("button",direction<0?"↑":"↓","secondary order-arrow");b.type="button";
+   b.disabled=orderSaving||(direction<0?i===0:i===orderDraft.length-1);
+   b.setAttribute("aria-label",name+(direction<0?" naar boven":" naar beneden"));
+   b.onclick=()=>{if(orderSaving)return;orderDraft=moveOrderItem(orderDraft,i,i+direction);renderOrderList(i+direction,direction)};
+   return b
+  }
+  const up=arrow(-1),down=arrow(1);row.append(handle,title,up,down);list.append(row);
+  if(i===focusIndex){const preferred=focusDirection<0?up:down;const other=focusDirection<0?down:up;(preferred.disabled?other:preferred).focus()}
+ }
+}
+function setOrderSaving(saving){
+ orderSaving=saving;$("orderSave").disabled=saving;$("orderCancel").disabled=saving;
+ $("orderSave").textContent=saving?"Opslaan…":"Volgorde opslaan";
+}
+$("reorder").onclick=()=>{
+ if(state.zones.length<2)return;
+ orderDraft=state.zones.map(z=>z.entity);$("orderError").hidden=true;setOrderSaving(false);renderOrderList();$("orderDialog").showModal()
+};
+$("orderCancel").onclick=()=>{if(!orderSaving)$("orderDialog").close()};
+$("orderDialog").addEventListener("cancel",event=>{if(orderSaving)event.preventDefault()});
+$("orderSave").onclick=async()=>{
+ if(orderSaving)return;
+ $("orderError").hidden=true;setOrderSaving(true);
+ try{
+  await request("order",{order:orderDraft});
+  state.zones=orderedZones(state.zones,orderDraft);renderZones();$("orderDialog").close();notify("Zonevolgorde opgeslagen.");
+ }catch(e){$("orderError").textContent=e.message;$("orderError").hidden=false}
+ finally{setOrderSaving(false)}
+};
 function formatClock(date){return date.toLocaleTimeString("nl-NL",{hour:"2-digit",minute:"2-digit",...(state.timezone?{timeZone:state.timezone}:{})})}
 function formatDuration(m){const h=Math.floor(m/60),r=m%60;return [h?h+" uur":"",r?r+" min":""].filter(Boolean).join(" ")}
 function renderDuration(){const m=Number($("duration").value);$("durationText").textContent=formatDuration(m);$("durationEnd").textContent="Weekprogramma hervat rond "+formatClock(new Date(Date.now()+m*60000));$("duration").setAttribute("aria-valuetext",formatDuration(m));for(const b of $("quickDurations").querySelectorAll("button")){const selected=Number(b.dataset.minutes)===m;b.classList.toggle("active",selected);b.setAttribute("aria-pressed",String(selected))}}

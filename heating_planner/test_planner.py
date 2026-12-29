@@ -215,6 +215,40 @@ class Tests(unittest.TestCase):
         self.z["base"]=17.3
         self.p.update_zone(self.z)
         self.assertEqual(self.p.snapshot()["zones"][0]["profiles"]["home"]["base"],17.3)
+    def test_zone_order_preserves_schedule_and_persists(self):
+        a=self.zone_with_profiles()
+        b=deepcopy(a);b["entity"]="climate.woonkamer";b["name"]="Woonkamer"
+        self.p.update_zone(a);self.p.update_zone(b)
+        self.p.data["overrides"][a["entity"]]={"temp":23,"until":self.now(8).timestamp()}
+        self.p.tick(self.now(6))
+        before=deepcopy(self.p.data)
+        order=[b["entity"],a["entity"]]
+        self.p.update_order({"order":order})
+        self.assertEqual(list(self.p.data["zones"]),[a["entity"],b["entity"]])
+        self.assertEqual([z["entity"] for z in self.p.snapshot()["zones"]],order)
+        for key in ("zones","applied","overrides","mode"):
+            self.assertEqual(self.p.data[key],before[key])
+        p=Planner(self.ha,self.path)
+        self.assertEqual([z["entity"] for z in p.snapshot()["zones"]],order)
+        calls=deepcopy(self.ha.calls)
+        p.tick(self.now(7));self.assertEqual(self.ha.calls,calls)
+        p.delete_zone(b["entity"])
+        self.assertEqual(p.data["zone_order"],[a["entity"]])
+        p.update_zone(b)
+        self.assertEqual(p.data["zone_order"],[a["entity"],b["entity"]])
+    def test_order_migration_and_invalid_lists(self):
+        a=self.zone_with_profiles()
+        b=deepcopy(a);b["entity"]="climate.woonkamer";b["name"]="Woonkamer"
+        self.p.update_zone(a);self.p.update_zone(b)
+        order=[a["entity"],b["entity"]]
+        legacy=deepcopy(self.p.data);legacy.pop("zone_order")
+        self.path.write_text(json.dumps(legacy))
+        p=Planner(self.ha,self.path)
+        self.assertEqual(p.data["zone_order"],order)
+        for bad in ([a["entity"]],[a["entity"],a["entity"]],[a["entity"],"climate.unknown"],None,[a["entity"],{}]):
+            with self.assertRaises(ValueError):
+                p.update_order({"order":bad})
+        self.assertEqual(p.data["zone_order"],order)
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

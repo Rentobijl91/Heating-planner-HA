@@ -237,6 +237,29 @@ class Planner:
         self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
         for zone in self.data["zones"].values():
             migrate_zone(zone)
+        self.sync_zone_order()
+    def sync_zone_order(self):
+        # Display order is separate from the scheduler, so reordering never changes setpoints.
+        zones=self.data["zones"]
+        order=self.data.get("zone_order",[])
+        if not isinstance(order,list):
+            order=[]
+        result=[]
+        for ent in order:
+            if isinstance(ent,str) and ent in zones and ent not in result:
+                result.append(ent)
+        result.extend(ent for ent in zones if ent not in result)
+        self.data["zone_order"]=result
+    def update_order(self,raw):
+        with self.lock:
+            order=raw.get("order")
+            if not isinstance(order,list) or any(not isinstance(ent,str) for ent in order):
+                raise ValueError("Ongeldige zonevolgorde.")
+            if len(order)!=len(self.data["zones"]) or set(order)!=set(self.data["zones"]):
+                raise ValueError("De zones zijn gewijzigd. Sluit dit venster en probeer opnieuw.")
+            if order!=self.data["zone_order"]:
+                self.data["zone_order"]=list(order)
+                self.save()
     def save(self):
         self.path.parent.mkdir(parents=True,exist_ok=True)
         tmp=self.path.with_suffix(".tmp")
@@ -268,6 +291,7 @@ class Planner:
             before=self.data["zones"].get(entity)
             if before!=zone:
                 self.data["zones"][entity]=zone
+                self.sync_zone_order()
                 # A changed plan is explicit consent to resync. Name-only edit is not.
                 active=self.data["mode"]["active"]
                 if before is None or before["enabled"]!=zone["enabled"] or before["profiles"][active]!=zone["profiles"][active]:
@@ -279,6 +303,7 @@ class Planner:
             for k in ("zones","applied","overrides"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
+            self.sync_zone_order()
             self.save()
     def override(self,raw):
         with self.lock:
@@ -382,7 +407,7 @@ class Planner:
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
             return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
-                "entities":entities,"zones":list(deepcopy(self.data["zones"]).values()),"overrides":deepcopy(self.data["overrides"]),
+                "entities":entities,"zones":[deepcopy(self.data["zones"][ent]) for ent in self.data["zone_order"]],"overrides":deepcopy(self.data["overrides"]),
                 "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
 
 def server(planner,demo=False):
@@ -446,6 +471,7 @@ def server(planner,demo=False):
                     planner.delete_zone(raw["entity"])
                 elif self.path=="/api/override": planner.override(raw)
                 elif self.path=="/api/settings": planner.update_settings(raw)
+                elif self.path=="/api/order": planner.update_order(raw)
                 else:
                     self.respond(404,{"error":"Niet gevonden."});return
                 self.respond(200,{"ok":True})

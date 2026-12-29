@@ -27,7 +27,7 @@
 <div class="fields" id="statusMapping" hidden><label>Status voor Afwezig<select id="awayValue"></select></label><label>Status voor Vakantie (optioneel)<select id="vacationValue"></select></label></div>
 <div class="fields"><label>Vakantie-schakelaar<select id="vacationHelper"></select></label></div>
 <p class="muted" id="modeWarning" hidden></p><div class="actions"><button id="saveMode" type="button">Programma-instellingen opslaan</button></div></div></details>
-<section class="topline"><div><h2>Mijn zones</h2><p class="muted" id="clock"></p></div><button id="add" disabled>+ Zone toevoegen</button></section>
+<section class="topline"><div><h2>Mijn zones</h2><p class="muted" id="clock"></p></div><div class="zone-actions"><button id="reorder" class="secondary" type="button" disabled><span aria-hidden="true">↕</span> Volgorde aanpassen</button><button id="add" disabled>+ Zone toevoegen</button></div></section>
 <div id="zones" class="zones"></div>
 <div id="empty" class="card empty" hidden><h2>Maak je eerste weekprogramma</h2><p>Kies een thermostaat, stel je basistemperatuur in en voeg de gewenste verwarmingsmomenten toe.</p><button id="emptyAdd">Zone toevoegen</button></div>
 <section id="editor" hidden>
@@ -51,4 +51,5 @@
 </main>
 <dialog id="addDialog"><form method="dialog"><h2>Zone toevoegen</h2><label>Thermostaat<select id="entity"></select></label><p class="muted">Er wordt pas iets aangestuurd nadat je het schema activeert en opslaat.</p><div class="actions"><button value="cancel" class="secondary">Annuleren</button><button value="default" id="confirmAdd">Toevoegen</button></div></form></dialog>
 <dialog id="copyDialog"><form method="dialog"><h2>Dag kopiëren</h2><p class="muted">De tijdvakken van de gekozen doeldagen worden vervangen.</p><div id="destinations"></div><div class="actions"><button value="cancel" class="secondary">Annuleren</button><button value="default" id="confirmCopy">Kopiëren</button></div></form></dialog>
+<dialog id="orderDialog" aria-labelledby="orderTitle"><h2 id="orderTitle">Volgorde aanpassen</h2><p class="muted">Sleep de zones in de gewenste volgorde of gebruik de pijltjes.</p><div id="orderList" class="order-list" role="list"></div><p id="orderError" class="order-error" role="alert" hidden></p><div class="actions order-actions"><button id="orderCancel" class="secondary" type="button">Annuleren</button><button id="orderSave" type="button">Volgorde opslaan</button></div></dialog>
 </body></html>
