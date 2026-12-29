@@ -43,3 +43,7 @@ Een wissel van programma geldt als een nieuwe tijdgrens voor alle ingeschakelde 
 ## Laden van de webinterface
 
 De HTML, CSS en JavaScript worden in één antwoord geladen, met een veilige Ingress-prefix en automatische herstelpogingen voor de API-verbinding. Als de Home Assistant iOS-app desondanks een geheel leeg iframe toont, vergelijk het openen via **Open webinterface** op de app-informatiepagina met openen via het zijmenu en in Safari. Bekijk de app-log voor de melding 'Webinterface geopend via Ingress'. Een leeg iframe zonder die melding wijst op een probleem vóórdat onze pagina wordt geladen.
+
+## Zonenamen
+
+Standaard volgt de zonenaam de Home Assistant-naam, zonder dubbele voorvoegsels en het achtervoegsel "lokaal" of "local". Bij **Basisinstellingen** kun je **Naam uit Home Assistant** uitzetten en een eigen naam opslaan. Een naamswijziging verandert het entity-ID, de schema's en tijdelijke instellingen niet. Bij oudere zones wordt een opgeslagen naam die gelijk is aan de oorspronkelijke of opgeschoonde Home Assistant-naam als automatisch beschouwd; andere namen blijven eigen namen.

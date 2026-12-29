@@ -64,8 +64,13 @@ def validate_zone(raw, state):
         profiles={mode:raw for mode in PROFILES}
     if not isinstance(profiles,dict) or set(profiles)!=set(PROFILES):
         raise ValueError("Maak voor elk van de drie programma's een weekschema.")
-    return {"entity":raw["entity"],"name":name.strip(),"enabled":enabled,
-            "profiles":{mode:validate_profile(profiles[mode],lo,hi,step) for mode in PROFILES}}
+    zone={"entity":raw["entity"],"name":name.strip(),"enabled":enabled,
+          "profiles":{mode:validate_profile(profiles[mode],lo,hi,step) for mode in PROFILES}}
+    if "name_mode" in raw:
+        if raw["name_mode"] not in ("auto","custom"):
+            raise ValueError("Ongeldige naaminstelling.")
+        zone["name_mode"]=raw["name_mode"]
+    return zone
 
 def validate_profile(raw,lo,hi,step):
     if not isinstance(raw,dict):

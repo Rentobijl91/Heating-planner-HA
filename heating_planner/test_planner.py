@@ -162,6 +162,35 @@ class Tests(unittest.TestCase):
         p=Planner(self.ha,self.path);p.tick(self.now(7))
         self.assertEqual(p.data["mode"]["active"],"vacation")
         self.assertEqual(self.ha.calls,[("climate.badkamer",14)])
+    def test_name_change_keeps_applied_and_override(self):
+        z=self.zone_with_profiles()
+        self.p.update_zone(z)
+        ent=z["entity"]
+        override={"temp":23,"until":self.now(8).timestamp()}
+        self.p.data["overrides"][ent]=override
+        self.p.tick(self.now(6))
+        applied=deepcopy(self.p.data["applied"])
+        before=deepcopy(self.p.data["zones"][ent]["profiles"])
+        z["name"]="Badkamer beneden"
+        z["name_mode"]="custom"
+        self.p.update_zone(z)
+        self.assertEqual(self.p.data["applied"],applied)
+        self.assertEqual(self.p.data["overrides"][ent],override)
+        self.assertEqual(self.p.data["zones"][ent]["profiles"],before)
+        self.assertEqual(self.p.data["zones"][ent]["name_mode"],"custom")
+        p=Planner(self.ha,self.path)
+        self.assertEqual(p.data["zones"][ent]["name"],"Badkamer beneden")
+        self.assertEqual(p.data["zones"][ent]["name_mode"],"custom")
+        p.tick(self.now(7))
+        self.assertEqual(self.ha.calls,[(ent,23)])
+    def test_name_mode_auto_and_invalid(self):
+        z=self.zone_with_profiles()
+        z["name_mode"]="auto"
+        self.p.update_zone(z)
+        self.assertEqual(self.p.snapshot()["zones"][0]["name_mode"],"auto")
+        z["name_mode"]="other"
+        with self.assertRaises(ValueError):
+            self.p.update_zone(z)
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

@@ -1,4 +1,4 @@
-# Heating Planner — 0.3.0 (bèta)
+# Heating Planner — 0.3.1 (bèta)
 
 Prototype van een Home Assistant-app voor lokale verwarmingstijdschema's, met drie weekprogramma's per zone (Thuis, Afwezig, Vakantie), tijdelijke temperatuur en optionele koppeling aan huisstatushelpers.
 
@@ -34,6 +34,7 @@ python planner.py --demo
 Open http://127.0.0.1:8099. Demo-entiteiten zijn fictief; er wordt geen Home Assistant benaderd. Demo-opslag blijft lokaal in demo-schedules.json.
 ```sh
 python -m unittest -v test_planner.py
+node test_names.js
 ```
 
 Deze versie is nog niet gevalideerd in een echte HA OS-container of met jouw Tado-installatie. Activeer niet tegelijk een ander programma dat dezelfde thermostaatsetpoints bestuurt.

@@ -1,3 +1,9 @@
+# 0.3.1
+- Korte automatische zonenamen: dubbele namen en het achtervoegsel "lokaal" worden bij import en weergave opgeschoond.
+- Eigen zonenamen behouden; bij Basisinstellingen is de automatische naam in- en uit te schakelen.
+- Technische entity-ID's alleen zichtbaar bij thermostaatselectie of als tooltip, niet meer in de zonekop.
+- Naamwijzigingen laten weekprogramma's en tijdelijke instellingen intact.
+
 # 0.3.0
 - Drie afzonderlijke weekprogramma's per zone: Thuis, Afwezig, Vakantie.
 - Handmatige programmakeuze of optionele koppeling aan huisstatus- en vakantiehelpers; vakanties hebben voorrang.
