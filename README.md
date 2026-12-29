@@ -1,6 +1,6 @@
-# Heating Planner — 0.2.0 (bèta)
+# Heating Planner — 0.3.0 (bèta)
 
-Prototype van een Home Assistant-app voor lokale verwarmingstijdschema's, met een eigen Nederlandstalige en touchvriendelijke weekplanner in Home Assistant-stijl.
+Prototype van een Home Assistant-app voor lokale verwarmingstijdschema's, met drie weekprogramma's per zone (Thuis, Afwezig, Vakantie), tijdelijke temperatuur en optionele koppeling aan huisstatushelpers.
 
 ## Installeren via de Home Assistant App Store
 

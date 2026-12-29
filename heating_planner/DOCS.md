@@ -19,7 +19,7 @@
 - Bij pauzeren of verwijderen blijft de laatst ingestelde temperatuur staan. Stel zo nodig handmatig een andere temperatuur in.
 - De app heeft als HA-besturingsinterface toegang tot de interne Core API. Ingress gebruikt HA-authenticatie en dit menu is alleen voor beheerders. Er zijn geen externe poorten of toegangstokens nodig vanuit de gebruiker.
 - Er is geen externe planningsdienst. De aansturing van Tado kan wel afhankelijk zijn van internet, afhankelijk van je HA-integratie. Controleer of de Tado-overlay/handmatige duur passend ingesteld is. De app forceert geen setpoint elke 15 seconden en corrigeert dus niet automatisch wanneer Tado of een andere automatisering een reeds toegepast setpoint overschrijft.
-- V0.2 ondersteunt verwarmingsentiteiten met één setpoint, niet koel-/verwarmingsbereiken. Aanpassingen aan thuis/afwezig/slapen behoren niet tot deze eerste versie: bestaande regels blijven onaangetast.
+- V0.3 ondersteunt verwarmingsentiteiten met één setpoint, niet koel-/verwarmingsbereiken. De programma's Thuis, Afwezig en Vakantie kunnen via Home Assistant-helpers worden geselecteerd; bestaande regels blijven onaangetast.
 
 ## Problemen
 
@@ -30,3 +30,16 @@ Bekijk de app-log bij API-fouten. Stop de app om alle verdere planning te stoppe
 Op de actieve zone zie je de geplande en werkelijk ingestelde temperatuur. Stel een temperatuur en duur in met de slider (15 minuten tot 12 uur, per 15 minuten) of de snelknoppen. Bevestig met **Tijdelijk instellen**. Na de timer hervat het actuele programma.
 
 Een verschil tussen het reeds toegepaste setpoint en het actuele setpoint wordt getoond als **Afwijking gedetecteerd**. De planner kan niet zien of een wijziging afkomstig is van HomeKit, Tado, een dashboard of een andere automatisering. Bij zo'n afwijking kun je de actuele temperatuur kiezen voor een nieuwe tijdelijke duur, of meteen **Schema hervatten** kiezen. Handmatige afwijkingen worden niet automatisch geforceerd gecorrigeerd vóór de volgende tijdgrens of het einde van een expliciete override.
+
+
+## Thuis, Afwezig en Vakantie
+
+Elke zone heeft drie onafhankelijke weekprogramma's (basistemperatuur en tijdvakken). De tabs kiezen welk programma je bewerkt; ze schakelen het actieve programma niet om. **Opslaan** bewaart alle drie de programma's. Bij een upgrade van 0.2.0 wordt het bestaande schema identiek naar alle drie gekopieerd, zonder reeds toegepaste setpoints opnieuw te sturen.
+
+Open bovenaan **Actief verwarmingsprogramma** om handmatig een programma te kiezen of Home Assistant-helpers te koppelen. Selecteer een `input_select` (bijvoorbeeld een huisstatus), en kies de waarde voor Afwezig en optioneel Vakantie. Andere beschikbare waarden, waaronder Slapen, gebruiken Thuis. Je kunt daarnaast een `input_boolean` voor vakantie selecteren. Zodra die aan staat, heeft Vakantie voorrang. Zolang een gekoppelde helper onbeschikbaar is, behoudt de planner het vorige actieve programma. Deze koppeling leest alleen: helpers worden niet door de app aangepast.
+
+Een wissel van programma geldt als een nieuwe tijdgrens voor alle ingeschakelde zones. De planner hervat dan het nieuwe schema en beëindigt tijdelijke instellingen. Bewerken van een niet-actief programma heeft geen invloed op de actuele regeling. Stel voor een zone zonder verwarmingsmomenten de gewenste basistemperatuur in.
+
+## Laden van de webinterface
+
+De HTML, CSS en JavaScript worden in één antwoord geladen, met een veilige Ingress-prefix en automatische herstelpogingen voor de API-verbinding. Als de Home Assistant iOS-app desondanks een geheel leeg iframe toont, vergelijk het openen via **Open webinterface** op de app-informatiepagina met openen via het zijmenu en in Safari. Bekijk de app-log voor de melding 'Webinterface geopend via Ingress'. Een leeg iframe zonder die melding wijst op een probleem vóórdat onze pagina wordt geladen.

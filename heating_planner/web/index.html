@@ -2,7 +2,7 @@
 <html lang="nl">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="csrf" content="__CSRF__">
+<meta name="csrf" content="__CSRF__"><meta name="ingress-prefix" content="__PREFIX__">
 <title>Verwarmingsplanner</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="app.js"></script>
@@ -11,7 +11,14 @@
 <header><div class="brand"><div class="app-icon">◷</div><div><h1>Verwarmingsplanner</h1><p>Lokaal weekprogramma</p></div></div><button id="theme" class="secondary" aria-label="Wissel lichte en donkere modus">◐</button></header>
 <main>
 <div id="banner" role="status" hidden></div>
-<section class="topline"><div><h2>Mijn zones</h2><p class="muted" id="clock"></p></div><button id="add">+ Zone toevoegen</button></section>
+<div id="loading" class="card loading-card" role="status"><div class="spinner" aria-hidden="true"></div><div><h2>Verwarmingsplanner laden…</h2><p class="muted" id="loadingText">Verbinding met Home Assistant maken.</p><button id="retry" class="secondary" hidden>Opnieuw proberen</button></div></div>
+<details id="modeSettings" class="card mode-card" hidden><summary><div><span class="muted">Actief verwarmingsprogramma</span><strong id="activeMode">Thuis</strong></div><div class="mode-summary-right"><span id="modeSource" class="muted">Handmatig</span><span aria-hidden="true">⌄</span></div></summary>
+<div class="mode-detail"><p class="muted">Kies een programma voor alle actieve zones, of koppel je Home Assistant-helpers. Vakantiemodus heeft voorrang.</p>
+<div class="fields"><label>Handmatig programma<select id="manualMode"><option value="home">Thuis</option><option value="away">Afwezig</option><option value="vacation">Vakantie</option></select></label><label>Huisstatus-helper<select id="statusHelper"></select></label></div>
+<div class="fields" id="statusMapping" hidden><label>Status voor Afwezig<select id="awayValue"></select></label><label>Status voor Vakantie (optioneel)<select id="vacationValue"></select></label></div>
+<div class="fields"><label>Vakantie-schakelaar<select id="vacationHelper"></select></label></div>
+<p class="muted" id="modeWarning" hidden></p><div class="actions"><button id="saveMode" type="button">Programma-instellingen opslaan</button></div></div></details>
+<section class="topline"><div><h2>Mijn zones</h2><p class="muted" id="clock"></p></div><button id="add" disabled>+ Zone toevoegen</button></section>
 <div id="zones" class="zones"></div>
 <div id="empty" class="card empty" hidden><h2>Maak je eerste weekprogramma</h2><p>Kies een thermostaat, stel je basistemperatuur in en voeg de gewenste verwarmingsmomenten toe.</p><button id="emptyAdd">Zone toevoegen</button></div>
 <section id="editor" hidden>
@@ -25,6 +32,7 @@
 <div class="quick-durations" id="quickDurations"><button data-minutes="30" class="secondary" type="button">30 min</button><button data-minutes="60" class="secondary active" type="button">1 uur</button><button data-minutes="120" class="secondary" type="button">2 uur</button><button data-minutes="240" class="secondary" type="button">4 uur</button></div>
 <div class="action-footer"><span id="durationEnd" class="muted">Hervat automatisch na 1 uur</span><div class="actions"><button id="override">Tijdelijk instellen</button><button id="resume" class="secondary">Schema hervatten</button></div></div>
 </section>
+<div class="profile-bar card"><div class="section-title"><h2>Weekprogramma's</h2><span id="profileHint" class="muted"></span></div><div id="profileTabs" class="profile-tabs" role="tablist" aria-label="Programma kiezen"></div></div>
 <div class="overview card"><div class="section-title"><h2>Weekoverzicht</h2><div class="legend"><span><i class="base"></i>Basis</span><span><i class="warm"></i>Verwarmen</span></div></div>
 <div id="axis" class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div><div id="week"></div><p class="muted hint">Tik op een dag of tijdvak om het te bewerken.</p></div>
 <div class="settings card"><div class="section-title"><h2>Basisinstellingen</h2></div><div class="fields"><label>Naam<input id="name" maxlength="80"></label><label>Basistemperatuur (°C)<input id="base" type="number" inputmode="decimal"></label></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p></div>

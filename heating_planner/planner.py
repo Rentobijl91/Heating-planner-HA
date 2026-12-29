@@ -1,5 +1,8 @@
 """Local climate scheduler. No cloud services or arbitrary HA API proxy."""
 import datetime as dt
+import base64
+import hashlib
+import html
 import json
 import logging
 import math
@@ -20,6 +23,11 @@ DAY = 1440
 ENTITY = re.compile(r"climate\.[a-z0-9_]+\Z")
 WEB = Path(__file__).parent / "web"
 DAYS = ("maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag")
+PROFILES = ("home", "away", "vacation")
+DEFAULT_SETTINGS = {"manual": "home", "status_entity": "", "away_value": "Afwezig",
+                    "vacation_value": "", "vacation_entity": ""}
+HELPER = re.compile(r"(?:input_select|input_boolean)\.[a-z0-9_]+\Z")
+
 
 def temp(value, minimum=5, maximum=30, step=.5):
     if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
@@ -50,6 +58,18 @@ def validate_zone(raw, state):
     enabled=raw.get("enabled")
     if not isinstance(enabled,bool):
         raise ValueError("Ongeldige status.")
+    profiles=raw.get("profiles")
+    if profiles is None:
+        # Legacy clients and 0.2.0 data: all new profiles start as copies.
+        profiles={mode:raw for mode in PROFILES}
+    if not isinstance(profiles,dict) or set(profiles)!=set(PROFILES):
+        raise ValueError("Maak voor elk van de drie programma's een weekschema.")
+    return {"entity":raw["entity"],"name":name.strip(),"enabled":enabled,
+            "profiles":{mode:validate_profile(profiles[mode],lo,hi,step) for mode in PROFILES}}
+
+def validate_profile(raw,lo,hi,step):
+    if not isinstance(raw,dict):
+        raise ValueError("Ongeldig programma.")
     schedule=raw.get("days")
     if not isinstance(schedule,list) or len(schedule)!=7:
         raise ValueError("Het weekprogramma moet zeven dagen bevatten.")
@@ -69,24 +89,25 @@ def validate_zone(raw, state):
         if any(a["end"]>b["start"] for a,b in zip(clean,clean[1:])):
             raise ValueError("Tijdvakken mogen niet overlappen.")
         days.append(clean)
-    return {"entity":raw["entity"],"name":name.strip(),"enabled":enabled,
-            "base":temp(raw.get("base"),lo,hi,step),"days":days}
+    return {"base":temp(raw.get("base"),lo,hi,step),"days":days}
 
-def segment(zone, now):
+def segment(zone, now, mode="home"):
     """Return local interval identity, scheduled target, and next boundary."""
     current=now.hour*60 + now.minute
-    periods=zone["days"][now.weekday()]
+    profile=zone.get("profiles",{}).get(mode,zone)
+    periods=profile["days"][now.weekday()]
     edges=sorted({0,DAY,*[b[k] for b in periods for k in ("start","end")]})
     start=max(e for e in edges if e<=current)
-    scheduled=next((b["temp"] for b in periods if b["start"]<=current<b["end"]),zone["base"])
+    scheduled=next((b["temp"] for b in periods if b["start"]<=current<b["end"]),profile["base"])
     key=f'{now.date().isoformat()}:{start}:{scheduled:g}'
+    if mode != 'home': key=mode+':'+key
     end=min(e for e in edges if e>current)
     return key,scheduled,end
 
 
-def plan_view(zone, state, now, applied, override):
+def plan_view(zone, state, now, applied, override, mode="home"):
     """Describe actual vs planned setpoints without inferring the source of a change."""
-    key, scheduled, end = segment(zone, now)
+    key, scheduled, end = segment(zone, now, mode)
     override = override if override and override["until"] > now.timestamp() else None
     target = override["temp"] if override else scheduled
     effective_key = f'override:{override["until"]}' if override else key
@@ -97,6 +118,7 @@ def plan_view(zone, state, now, applied, override):
                     isinstance(actual, (float, int)) and abs(actual - target) > 1e-5)
     next_boundary = dt.datetime.combine(now.date(), dt.time(0), tzinfo=now.tzinfo) + dt.timedelta(minutes=end)
     return {
+        "profile": mode,
         "scheduled": scheduled,
         "expected": target,
         "actual": actual,
@@ -106,6 +128,51 @@ def plan_view(zone, state, now, applied, override):
         "applied": applied_now,
         "available": available,
     }
+
+
+def migrate_zone(zone):
+    if "profiles" not in zone:
+        profile={"base":zone.pop("base"),"days":zone.pop("days")}
+        zone["profiles"]={mode:deepcopy(profile) for mode in PROFILES}
+    return zone
+
+def selected_mode(settings, states, previous="home"):
+    """Read-only helper routing: vacation boolean has priority, unknown preserves last mode."""
+    vac=settings.get("vacation_entity")
+    if vac:
+        value=states.get(vac,{}).get("state")
+        if value=="on": return "vacation",None
+        if value!="off": return previous,"Vakantie-helper niet beschikbaar; vorig programma blijft actief."
+    status=settings.get("status_entity")
+    if not status:
+        return settings["manual"],None
+    value=states.get(status,{}).get("state")
+    if not isinstance(value,str) or value in ("unknown","unavailable",""):
+        return previous,"Huisstatus niet beschikbaar; vorig programma blijft actief."
+    if settings.get("vacation_value") and value==settings["vacation_value"]:
+        return "vacation",None
+    return ("away" if value==settings["away_value"] else "home"),None
+
+def validate_settings(raw, states):
+    if not isinstance(raw,dict) or raw.get("manual") not in PROFILES:
+        raise ValueError("Ongeldig programma.")
+    result={k:raw.get(k,d) for k,d in DEFAULT_SETTINGS.items()}
+    for key,domain in (("status_entity","input_select."),("vacation_entity","input_boolean.")):
+        v=result[key]
+        if not isinstance(v,str) or (v and (not HELPER.fullmatch(v) or not v.startswith(domain) or v not in states)):
+            raise ValueError("Kies een geldige Home Assistant-helper.")
+    status=result["status_entity"]
+    for k in ("away_value","vacation_value"):
+        v=result[k]
+        if not isinstance(v,str) or len(v)>100:
+            raise ValueError("Ongeldige huisstatus.")
+    if status:
+        options=states[status].get("attributes",{}).get("options",[])
+        if result["away_value"] not in options:
+            raise ValueError("Kies de status die Afwezig betekent.")
+        if result["vacation_value"] and (result["vacation_value"] not in options or result["vacation_value"]==result["away_value"]):
+            raise ValueError("Kies een aparte vakantiestatus of laat deze leeg.")
+    return result
 
 class HomeAssistant:
     def __init__(self):
@@ -133,6 +200,10 @@ class DemoHA:
             "target_temp_step":.5}},{"entity_id":"climate.woonkamer","state":"heat","attributes":{
             "friendly_name":"Woonkamer","current_temperature":20,"temperature":20,
             "hvac_modes":["heat","off"],"supported_features":1,"min_temp":5,"max_temp":25,"target_temp_step":.5}}]
+        self.items += [
+            {"entity_id":"input_select.demo_status","state":"Thuis","attributes":{"friendly_name":"Huisstatus (demo)","options":["Thuis","Afwezig","Slapen","Vakantie"]}},
+            {"entity_id":"input_boolean.demo_vacation","state":"off","attributes":{"friendly_name":"Vakantie (demo)"}}
+        ]
         self.calls=[]
     def config(self):
         return {"time_zone":"Europe/Amsterdam","unit_system":{"temperature":"°C"}}
@@ -154,6 +225,9 @@ class Planner:
             if not isinstance(loaded,dict) or not all(isinstance(loaded.get(k),dict) for k in self.data):
                 raise RuntimeError("Ongeldige opslag; herstel een back-up. Er wordt niets overschreven.")
             self.data=loaded
+        self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
+        for zone in self.data["zones"].values():
+            migrate_zone(zone)
     def save(self):
         self.path.parent.mkdir(parents=True,exist_ok=True)
         tmp=self.path.with_suffix(".tmp")
@@ -168,8 +242,14 @@ class Planner:
             raise ValueError("Deze versie ondersteunt Celsius.")
         now=dt.datetime.now(ZoneInfo(self.info["time_zone"]))
         return now
+    def all_states(self):
+        return {s["entity_id"]:s for s in self.ha.states() if isinstance(s,dict) and isinstance(s.get("entity_id"),str)}
     def read_states(self):
-        return {s["entity_id"]:s for s in self.ha.states() if valid_climate(s)}
+        return {ent:s for ent,s in self.all_states().items() if valid_climate(s)}
+    def update_settings(self,raw):
+        with self.lock:
+            self.data["mode"]["settings"]=validate_settings(raw,self.all_states())
+            self.save()
     def update_zone(self,raw):
         with self.lock:
             self.current()
@@ -180,13 +260,14 @@ class Planner:
             if before!=zone:
                 self.data["zones"][entity]=zone
                 # A changed plan is explicit consent to resync. Name-only edit is not.
-                if before is None or any(before[k]!=zone[k] for k in ("enabled","base","days")):
+                active=self.data["mode"]["active"]
+                if before is None or before["enabled"]!=zone["enabled"] or before["profiles"][active]!=zone["profiles"][active]:
                     self.data["applied"].pop(entity,None)
                     self.data["overrides"].pop(entity,None)
                 self.save()
     def delete_zone(self,entity):
         with self.lock:
-            for k in self.data:
+            for k in ("zones","applied","overrides"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
             self.save()
@@ -214,14 +295,23 @@ class Planner:
             if not any(z["enabled"] for z in self.data["zones"].values()):
                 return
             now=now or self.current()
-            states=self.read_states()
+            all_states=self.all_states()
+            states={e:s for e,s in all_states.items() if valid_climate(s)}
+            mode,warning=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
             changed=False
+            if mode!=self.data["mode"]["active"]:
+                self.data["mode"]["active"]=mode
+                # A switch of program is an explicit new schedule boundary.
+                self.data["overrides"].clear()
+                self.data["applied"].clear()
+                changed=True
+                LOG.info("Actief verwarmingsprogramma: %s",mode)
             for ent,z in self.data["zones"].items():
                 if not z["enabled"]:
                     self.status[ent]="Gepauzeerd"
                     continue
                 try:
-                    key,target,_=segment(z,now)
+                    key,target,_=segment(z,now,mode)
                     override=self.data["overrides"].get(ent)
                     if override:
                         if override["until"]>now.timestamp():
@@ -256,28 +346,41 @@ class Planner:
             err=None
             try:
                 now=self.current()
-                states=self.read_states()
+                all_states=self.all_states()
+                states={e:s for e,s in all_states.items() if valid_climate(s)}
             except Exception:
                 err="Home Assistant niet bereikbaar of geen ondersteunde Celsius-configuratie."
                 now=None
                 states={}
+                all_states={}
             entities=[]
             for e,s in sorted(states.items()):
                 a=s["attributes"]
                 lo,hi,step=limits(s)
                 entities.append({"entity":e,"name":a.get("friendly_name",e),"current":a.get("current_temperature"),
                     "target":a.get("temperature"),"min":lo,"max":hi,"step":step,"mode":s["state"]})
+            settings=self.data["mode"]["settings"]
+            active=self.data["mode"]["active"]
+            resolved,warning=selected_mode(settings,all_states,active)
+            # If none of the zones is enabled, show resolved mode without sending commands.
+            if not any(z["enabled"] for z in self.data["zones"].values()): active=resolved
+            helpers=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),
+                      "state":s.get("state"),"options":s.get("attributes",{}).get("options",[])}
+                     for ent,s in sorted(all_states.items()) if HELPER.fullmatch(ent)]
             plans = {
                 ent: plan_view(zone, states.get(ent), now, self.data["applied"].get(ent),
-                               self.data["overrides"].get(ent))
+                               self.data["overrides"].get(ent),active)
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
             return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
                 "entities":entities,"zones":list(deepcopy(self.data["zones"]).values()),"overrides":deepcopy(self.data["overrides"]),
-                "status":deepcopy(self.status),"plans":plans,"error":err}
+                "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
 
 def server(planner,demo=False):
     nonce=secrets.token_urlsafe(32)
+    script=(WEB/"app.js").read_text()
+    style=(WEB/"style.css").read_text()
+    script_hash=base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,fmt,*args):
             pass
@@ -289,7 +392,7 @@ def server(planner,demo=False):
             self.send_header("Content-Length",str(len(body)))
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
+            self.send_header("Content-Security-Policy",f"default-src 'self'; script-src 'self' 'sha256-{script_hash}'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
             self.end_headers()
             self.wfile.write(body)
         def allowed(self):
@@ -301,8 +404,15 @@ def server(planner,demo=False):
             if not self.allowed(): return
             path=self.path.split("?")[0]
             if path in ("/","/index.html"):
-                html=(WEB/"index.html").read_bytes().replace(b"__CSRF__",nonce.encode())
-                self.respond(200,html,"text/html; charset=utf-8")
+                prefix=self.headers.get("X-Forwarded-Prefix") or self.headers.get("X-Ingress-Path") or ""
+                if not re.fullmatch(r"/api/hassio_ingress/[A-Za-z0-9_\-]+/?",prefix):
+                    prefix=""
+                page=(WEB/"index.html").read_text().replace("__CSRF__",nonce).replace("__PREFIX__",html.escape(prefix.rstrip("/"),quote=True))
+                page=page.replace('<link rel="stylesheet" href="style.css">',"<style>"+style+"</style>")
+                page=page.replace('<script defer src="app.js"></script>', "")
+                page=page.replace('</body>',"<script>"+script+"</script></body>")
+                LOG.info("Webinterface geopend via %s", "Ingress" if prefix else "direct")
+                self.respond(200,page.encode(),"text/html; charset=utf-8")
             elif path=="/app.js":
                 self.respond(200,(WEB/"app.js").read_bytes(),"text/javascript; charset=utf-8")
             elif path=="/style.css":
@@ -326,6 +436,7 @@ def server(planner,demo=False):
                     if not isinstance(raw.get("entity"),str) or not ENTITY.fullmatch(raw["entity"]): raise ValueError("Ongeldige zone.")
                     planner.delete_zone(raw["entity"])
                 elif self.path=="/api/override": planner.override(raw)
+                elif self.path=="/api/settings": planner.update_settings(raw)
                 else:
                     self.respond(404,{"error":"Niet gevonden."});return
                 self.respond(200,{"ok":True})

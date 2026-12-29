@@ -1,9 +1,11 @@
 import datetime as dt
+import json
+from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from planner import Planner, DemoHA, validate_zone, segment, plan_view
+from planner import Planner, DemoHA, validate_zone, segment, plan_view, selected_mode, DEFAULT_SETTINGS
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -96,4 +98,71 @@ class Tests(unittest.TestCase):
         self.assertFalse(view["deviating"])
         self.assertEqual(view["expected"],23)
         self.assertEqual(view["override_until"],o["until"])
+    def zone_with_profiles(self):
+        z={k:v for k,v in self.z.items() if k not in ("base","days")}
+        z["profiles"]={
+            "home":{"base":19,"days":deepcopy(self.z["days"])},
+            "away":{"base":16,"days":[[] for _ in range(7)]},
+            "vacation":{"base":14,"days":[[] for _ in range(7)]}}
+        return z
+    def test_migration_from_v02(self):
+        self.path.write_text(json.dumps({"zones":{"climate.badkamer":self.z},"applied":{"climate.badkamer":segment(self.z,self.now(6))[0]},"overrides":{}}))
+        p=Planner(self.ha,self.path)
+        profiles=p.data["zones"]["climate.badkamer"]["profiles"]
+        self.assertEqual(profiles["home"],profiles["away"])
+        self.assertEqual(profiles["home"],profiles["vacation"])
+        profiles["away"]["base"]=17
+        self.assertEqual(profiles["home"]["base"],19)
+        p.tick(self.now(6))
+        self.assertEqual(self.ha.calls,[]) # preserves prior applied key
+    def test_manual_profile_switch(self):
+        self.p.update_zone(self.zone_with_profiles())
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",16))
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"vacation"})
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",14))
+        self.p.update_settings(DEFAULT_SETTINGS)
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
+    def test_helper_priorities(self):
+        settings=DEFAULT_SETTINGS|{"status_entity":"input_select.demo_status","vacation_entity":"input_boolean.demo_vacation","vacation_value":"Vakantie"}
+        self.p.update_zone(self.zone_with_profiles());self.p.update_settings(settings)
+        self.p.tick(self.now(6));self.assertEqual(self.ha.calls[-1][1],22)
+        self.ha.items[2]["state"]="Afwezig"
+        self.p.tick(self.now(7));self.assertEqual(self.ha.calls[-1][1],16)
+        self.ha.items[3]["state"]="on"
+        self.p.tick(self.now(7));self.assertEqual(self.ha.calls[-1][1],14)
+        self.ha.items[3]["state"]="unavailable";self.ha.items[2]["state"]="Thuis"
+        self.p.tick(self.now(7));self.assertEqual(self.ha.calls[-1][1],14)
+        self.ha.items[3]["state"]="off";self.ha.items[2]["state"]="Slapen"
+        self.p.tick(self.now(7));self.assertEqual(self.ha.calls[-1][1],22)
+    def test_edit_inactive_profile_keeps_override(self):
+        z=self.zone_with_profiles();self.p.update_zone(z)
+        o={"temp":23,"until":self.now(8).timestamp()}
+        self.p.data["overrides"]["climate.badkamer"]=o
+        self.p.tick(self.now(6))
+        z["profiles"]["away"]["base"]=17;self.p.update_zone(z)
+        self.assertEqual(self.p.data["overrides"]["climate.badkamer"],o)
+        self.p.tick(self.now(7));self.assertEqual(self.ha.calls[-1][1],23)
+    def test_switch_cancels_override(self):
+        self.p.update_zone(self.zone_with_profiles())
+        self.p.data["overrides"]["climate.badkamer"]={"temp":23,"until":self.now(8).timestamp()}
+        self.p.tick(self.now(6))
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"});self.p.tick(self.now(7))
+        self.assertEqual(self.ha.calls[-1][1],16)
+        self.assertNotIn("climate.badkamer",self.p.data["overrides"])
+    def test_mode_persists_restart(self):
+        self.p.update_zone(self.zone_with_profiles())
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"vacation"})
+        self.p.tick(self.now(6))
+        p=Planner(self.ha,self.path);p.tick(self.now(7))
+        self.assertEqual(p.data["mode"]["active"],"vacation")
+        self.assertEqual(self.ha.calls,[("climate.badkamer",14)])
+    def test_invalid_helper(self):
+        with self.assertRaises(ValueError):
+            self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})
 if __name__=="__main__":unittest.main()
