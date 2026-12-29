@@ -1,0 +1,99 @@
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from planner import Planner, DemoHA, validate_zone, segment, plan_view
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.path=Path(self.tmp.name)/"schedule.json"
+        self.ha=DemoHA()
+        self.p=Planner(self.ha,self.path)
+        self.z={"entity":"climate.badkamer","name":"Badkamer","enabled":True,"base":19,"days":[[{"start":360,"end":540,"temp":22},{"start":1080,"end":1260,"temp":22}] for _ in range(7)]}
+    def tearDown(self):
+        self.tmp.cleanup()
+    def now(self,h,m=0):
+        return dt.datetime(2026,12,29,h,m,tzinfo=ZoneInfo("Europe/Amsterdam"))
+    def test_edges(self):
+        for h,m,t in [(5,59,19),(6,0,22),(8,59,22),(9,0,19),(18,0,22),(21,0,19)]:
+            self.assertEqual(segment(self.z,self.now(h,m))[1],t)
+    def test_only_one_call_and_restart(self):
+        self.p.update_zone(self.z)
+        self.p.tick(self.now(6))
+        self.p.tick(self.now(7))
+        self.assertEqual(self.ha.calls,[("climate.badkamer",22)])
+        p=Planner(self.ha,self.path)
+        p.tick(self.now(8))
+        self.assertEqual(len(self.ha.calls),1)
+        p.tick(self.now(10))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",19))
+    def test_pause_no_calls(self):
+        self.z["enabled"]=False
+        self.p.update_zone(self.z)
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls,[])
+    def test_no_hvac_switch(self):
+        self.p.update_zone(self.z)
+        self.ha.items[0]["state"]="off"
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls,[])
+        self.ha.items[0]["state"]="heat"
+        self.p.tick(self.now(7))
+        self.assertEqual(len(self.ha.calls),1)
+    def test_override_expiry(self):
+        self.p.update_zone(self.z)
+        self.p.data["overrides"]["climate.badkamer"]={"temp":23,"until":self.now(7).timestamp()}
+        self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",23))
+        self.p.tick(self.now(7))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
+    def test_reject_overlap(self):
+        self.z["days"][0].append({"start":500,"end":600,"temp":22})
+        with self.assertRaises(ValueError): self.p.update_zone(self.z)
+    def test_reject_wrong_entity(self):
+        self.z["entity"]="switch.test"
+        with self.assertRaises(ValueError): self.p.update_zone(self.z)
+    def test_reject_invalid_temperature(self):
+        self.z["days"][0][0]["temp"]=40
+        with self.assertRaises(ValueError): self.p.update_zone(self.z)
+    def test_manual_same_time_block(self):
+        self.p.update_zone(self.z);self.p.tick(self.now(6))
+        self.ha.items[0]["attributes"]["temperature"]=20
+        self.p.tick(self.now(7))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],20)
+    def test_deleted_zone(self):
+        self.p.update_zone(self.z);self.p.delete_zone(self.z["entity"]);self.p.tick(self.now(6))
+        self.assertEqual(self.ha.calls,[])
+    def test_detect_manual_override_without_reapplying(self):
+        self.p.update_zone(self.z)
+        self.p.tick(self.now(6))
+        self.ha.items[0]["attributes"]["temperature"]=23
+        view=plan_view(self.z,self.ha.items[0],self.now(7),self.p.data["applied"]["climate.badkamer"],None)
+        self.assertTrue(view["deviating"])
+        self.assertEqual(view["scheduled"],22)
+        self.assertEqual(view["actual"],23)
+        self.assertIn("T09:00",view["next_boundary"])
+        self.p.tick(self.now(7))
+        self.assertEqual(self.ha.items[0]["attributes"]["temperature"],23)
+    def test_resume_manual_override(self):
+        self.p.update_zone(self.z);self.p.tick(self.now(6))
+        self.ha.items[0]["attributes"]["temperature"]=23
+        self.p.override({"entity":"climate.badkamer","clear":True})
+        self.p.tick(self.now(7))
+        self.assertEqual(self.ha.calls[-1],("climate.badkamer",22))
+    def test_no_false_manual_detection_pending(self):
+        self.p.update_zone(self.z)
+        view=plan_view(self.z,self.ha.items[0],self.now(6),None,None)
+        self.assertFalse(view["deviating"])
+    def test_timed_override_view(self):
+        self.p.update_zone(self.z)
+        o={"temp":23,"until":self.now(8).timestamp()}
+        self.p.data["overrides"]["climate.badkamer"]=o
+        self.p.tick(self.now(6))
+        view=plan_view(self.z,self.ha.items[0],self.now(7),self.p.data["applied"]["climate.badkamer"],o)
+        self.assertFalse(view["deviating"])
+        self.assertEqual(view["expected"],23)
+        self.assertEqual(view["override_until"],o["until"])
+if __name__=="__main__":unittest.main()

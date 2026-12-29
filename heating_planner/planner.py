@@ -1,0 +1,350 @@
+"""Local climate scheduler. No cloud services or arbitrary HA API proxy."""
+import datetime as dt
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from copy import deepcopy
+
+LOG = logging.getLogger("heating-planner")
+DAY = 1440
+ENTITY = re.compile(r"climate\.[a-z0-9_]+\Z")
+WEB = Path(__file__).parent / "web"
+DAYS = ("maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag")
+
+def temp(value, minimum=5, maximum=30, step=.5):
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ValueError("Ongeldige temperatuur.")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"Temperatuur moet tussen {minimum:g} en {maximum:g} °C liggen.")
+    if abs((value-minimum)/step - round((value-minimum)/step)) > 1e-6:
+        raise ValueError(f"Gebruik temperatuurstappen van {step:g} °C.")
+    return float(value)
+
+def valid_climate(state):
+    a=state.get("attributes", {})
+    return ENTITY.fullmatch(state.get("entity_id","")) and ("heat" in a.get("hvac_modes",[]) or "auto" in a.get("hvac_modes",[])) and isinstance(a.get("temperature"), (int,float)) and bool(int(a.get("supported_features",0)) & 1)
+
+def limits(state):
+    a=state["attributes"]
+    return max(5,float(a.get("min_temp",5))), min(30,float(a.get("max_temp",30))), float(a.get("target_temp_step") or .5)
+
+def validate_zone(raw, state):
+    if not isinstance(raw,dict) or not isinstance(raw.get("entity"),str) or not ENTITY.fullmatch(raw["entity"]):
+        raise ValueError("Selecteer een thermostaat.")
+    if raw["entity"] != state.get("entity_id") or not valid_climate(state):
+        raise ValueError("Deze thermostaat heeft geen ondersteund verwarmingssetpoint.")
+    lo,hi,step=limits(state)
+    name=raw.get("name")
+    if not isinstance(name,str) or not name.strip() or len(name)>80:
+        raise ValueError("Geef de zone een korte naam.")
+    enabled=raw.get("enabled")
+    if not isinstance(enabled,bool):
+        raise ValueError("Ongeldige status.")
+    schedule=raw.get("days")
+    if not isinstance(schedule,list) or len(schedule)!=7:
+        raise ValueError("Het weekprogramma moet zeven dagen bevatten.")
+    days=[]
+    for blocks in schedule:
+        if not isinstance(blocks,list) or len(blocks)>48:
+            raise ValueError("Maximaal 48 tijdvakken per dag.")
+        clean=[]
+        for block in blocks:
+            if not isinstance(block,dict):
+                raise ValueError("Ongeldig tijdvak.")
+            start,end=block.get("start"),block.get("end")
+            if type(start) is not int or type(end) is not int or not 0<=start<end<=DAY:
+                raise ValueError("Een tijdvak moet binnen één dag vallen en eindigen na de begintijd.")
+            clean.append({"start":start,"end":end,"temp":temp(block.get("temp"),lo,hi,step)})
+        clean.sort(key=lambda b:b["start"])
+        if any(a["end"]>b["start"] for a,b in zip(clean,clean[1:])):
+            raise ValueError("Tijdvakken mogen niet overlappen.")
+        days.append(clean)
+    return {"entity":raw["entity"],"name":name.strip(),"enabled":enabled,
+            "base":temp(raw.get("base"),lo,hi,step),"days":days}
+
+def segment(zone, now):
+    """Return local interval identity, scheduled target, and next boundary."""
+    current=now.hour*60 + now.minute
+    periods=zone["days"][now.weekday()]
+    edges=sorted({0,DAY,*[b[k] for b in periods for k in ("start","end")]})
+    start=max(e for e in edges if e<=current)
+    scheduled=next((b["temp"] for b in periods if b["start"]<=current<b["end"]),zone["base"])
+    key=f'{now.date().isoformat()}:{start}:{scheduled:g}'
+    end=min(e for e in edges if e>current)
+    return key,scheduled,end
+
+
+def plan_view(zone, state, now, applied, override):
+    """Describe actual vs planned setpoints without inferring the source of a change."""
+    key, scheduled, end = segment(zone, now)
+    override = override if override and override["until"] > now.timestamp() else None
+    target = override["temp"] if override else scheduled
+    effective_key = f'override:{override["until"]}' if override else key
+    actual = state.get("attributes", {}).get("temperature") if state else None
+    available = bool(state) and state.get("state") in ("heat", "auto")
+    applied_now = applied == effective_key
+    mismatch = bool(zone["enabled"] and available and applied_now and
+                    isinstance(actual, (float, int)) and abs(actual - target) > 1e-5)
+    next_boundary = dt.datetime.combine(now.date(), dt.time(0), tzinfo=now.tzinfo) + dt.timedelta(minutes=end)
+    return {
+        "scheduled": scheduled,
+        "expected": target,
+        "actual": actual,
+        "next_boundary": next_boundary.isoformat(),
+        "override_until": override["until"] if override else None,
+        "deviating": mismatch,
+        "applied": applied_now,
+        "available": available,
+    }
+
+class HomeAssistant:
+    def __init__(self):
+        self.token=os.environ.get("SUPERVISOR_TOKEN","")
+        if not self.token:
+            raise RuntimeError("Geen Supervisor-token; start dit als Home Assistant-app.")
+    def call(self,path,data=None):
+        req=urllib.request.Request("http://supervisor/core/api/"+path,
+            headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json"},
+            data=None if data is None else json.dumps(data).encode(),method="GET" if data is None else "POST")
+        with urllib.request.urlopen(req,timeout=8) as response:
+            return json.load(response)
+    def config(self):
+        return self.call("config")
+    def states(self):
+        return self.call("states")
+    def set_temp(self,entity,value):
+        self.call("services/climate/set_temperature",{"entity_id":entity,"temperature":value})
+
+class DemoHA:
+    def __init__(self):
+        self.items=[{"entity_id":"climate.badkamer","state":"heat","attributes":{
+            "friendly_name":"Badkamer","current_temperature":19.2,"temperature":19,
+            "hvac_modes":["heat","off"],"supported_features":1,"min_temp":5,"max_temp":25,
+            "target_temp_step":.5}},{"entity_id":"climate.woonkamer","state":"heat","attributes":{
+            "friendly_name":"Woonkamer","current_temperature":20,"temperature":20,
+            "hvac_modes":["heat","off"],"supported_features":1,"min_temp":5,"max_temp":25,"target_temp_step":.5}}]
+        self.calls=[]
+    def config(self):
+        return {"time_zone":"Europe/Amsterdam","unit_system":{"temperature":"°C"}}
+    def states(self):
+        return deepcopy(self.items)
+    def set_temp(self,entity,value):
+        self.calls.append((entity,value))
+        next(s for s in self.items if s["entity_id"]==entity)["attributes"]["temperature"]=value
+
+class Planner:
+    def __init__(self,ha,path):
+        self.ha,self.path=ha,Path(path)
+        self.lock=threading.RLock()
+        self.status={}
+        self.info={}
+        self.data={"zones":{},"applied":{},"overrides":{}}
+        if self.path.exists():
+            loaded=json.loads(self.path.read_text())
+            if not isinstance(loaded,dict) or not all(isinstance(loaded.get(k),dict) for k in self.data):
+                raise RuntimeError("Ongeldige opslag; herstel een back-up. Er wordt niets overschreven.")
+            self.data=loaded
+    def save(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        tmp=self.path.with_suffix(".tmp")
+        with tmp.open("w") as f:
+            json.dump(self.data,f,indent=2,allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp,self.path)
+    def current(self):
+        self.info=self.ha.config()
+        if self.info.get("unit_system",{}).get("temperature")!="°C":
+            raise ValueError("Deze versie ondersteunt Celsius.")
+        now=dt.datetime.now(ZoneInfo(self.info["time_zone"]))
+        return now
+    def read_states(self):
+        return {s["entity_id"]:s for s in self.ha.states() if valid_climate(s)}
+    def update_zone(self,raw):
+        with self.lock:
+            self.current()
+            states=self.read_states()
+            zone=validate_zone(raw,states.get(raw.get("entity"),{}))
+            entity=zone["entity"]
+            before=self.data["zones"].get(entity)
+            if before!=zone:
+                self.data["zones"][entity]=zone
+                # A changed plan is explicit consent to resync. Name-only edit is not.
+                if before is None or any(before[k]!=zone[k] for k in ("enabled","base","days")):
+                    self.data["applied"].pop(entity,None)
+                    self.data["overrides"].pop(entity,None)
+                self.save()
+    def delete_zone(self,entity):
+        with self.lock:
+            for k in self.data:
+                self.data[k].pop(entity,None)
+            self.status.pop(entity,None)
+            self.save()
+    def override(self,raw):
+        with self.lock:
+            ent=raw.get("entity")
+            z=self.data["zones"].get(ent)
+            if not z or not z["enabled"]:
+                raise ValueError("Activeer eerst het weekprogramma.")
+            if raw.get("clear") is True:
+                self.data["overrides"].pop(ent,None)
+            else:
+                self.current()
+                state=self.read_states().get(ent)
+                if not state:
+                    raise ValueError("Thermostaat is niet beschikbaar.")
+                minutes=raw.get("minutes")
+                if type(minutes) is not int or not 15<=minutes<=720:
+                    raise ValueError("Kies 15 tot 720 minuten.")
+                self.data["overrides"][ent]={"temp":temp(raw.get("temp"),*limits(state)),"until":time.time()+minutes*60}
+            self.data["applied"].pop(ent,None)
+            self.save()
+    def tick(self,now=None):
+        with self.lock:
+            if not any(z["enabled"] for z in self.data["zones"].values()):
+                return
+            now=now or self.current()
+            states=self.read_states()
+            changed=False
+            for ent,z in self.data["zones"].items():
+                if not z["enabled"]:
+                    self.status[ent]="Gepauzeerd"
+                    continue
+                try:
+                    key,target,_=segment(z,now)
+                    override=self.data["overrides"].get(ent)
+                    if override:
+                        if override["until"]>now.timestamp():
+                            key,target=f'override:{override["until"]}',override["temp"]
+                        else:
+                            self.data["overrides"].pop(ent,None)
+                            changed=True
+                    s=states.get(ent)
+                    if not s:
+                        self.status[ent]="Niet beschikbaar"
+                        continue
+                    if s["state"] not in ("heat","auto"):
+                        self.status[ent]="Thermostaat uit / andere modus — niet aangepast"
+                        continue
+                    temp(target,*limits(s))
+                    if self.data["applied"].get(ent)==key:
+                        self.status[ent]="Schema actief"
+                        continue
+                    if abs(s["attributes"]["temperature"]-target)>1e-5:
+                        self.ha.set_temp(ent,target)
+                        LOG.info("Setpoint %s: %s °C",ent,target)
+                    self.data["applied"][ent]=key
+                    changed=True
+                    self.status[ent]="Schema actief"
+                except Exception as e:
+                    self.status[ent]="Setpoint niet toegepast; volgende poging automatisch."
+                    LOG.warning("%s: %s",ent,type(e).__name__)
+            if changed:
+                self.save()
+    def snapshot(self):
+        with self.lock:
+            err=None
+            try:
+                now=self.current()
+                states=self.read_states()
+            except Exception:
+                err="Home Assistant niet bereikbaar of geen ondersteunde Celsius-configuratie."
+                now=None
+                states={}
+            entities=[]
+            for e,s in sorted(states.items()):
+                a=s["attributes"]
+                lo,hi,step=limits(s)
+                entities.append({"entity":e,"name":a.get("friendly_name",e),"current":a.get("current_temperature"),
+                    "target":a.get("temperature"),"min":lo,"max":hi,"step":step,"mode":s["state"]})
+            plans = {
+                ent: plan_view(zone, states.get(ent), now, self.data["applied"].get(ent),
+                               self.data["overrides"].get(ent))
+                for ent, zone in self.data["zones"].items() if now and zone["enabled"]
+            }
+            return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
+                "entities":entities,"zones":list(deepcopy(self.data["zones"]).values()),"overrides":deepcopy(self.data["overrides"]),
+                "status":deepcopy(self.status),"plans":plans,"error":err}
+
+def server(planner,demo=False):
+    nonce=secrets.token_urlsafe(32)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,fmt,*args):
+            pass
+        def respond(self,status,body,mime="application/json"):
+            if not isinstance(body,bytes):
+                body=json.dumps(body,allow_nan=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(body)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+        def allowed(self):
+            if self.client_address[0]!=("127.0.0.1" if demo else "172.30.32.2"):
+                self.respond(403,{"error":"Alleen via Home Assistant Ingress."})
+                return False
+            return True
+        def do_GET(self):
+            if not self.allowed(): return
+            path=self.path.split("?")[0]
+            if path in ("/","/index.html"):
+                html=(WEB/"index.html").read_bytes().replace(b"__CSRF__",nonce.encode())
+                self.respond(200,html,"text/html; charset=utf-8")
+            elif path=="/app.js":
+                self.respond(200,(WEB/"app.js").read_bytes(),"text/javascript; charset=utf-8")
+            elif path=="/style.css":
+                self.respond(200,(WEB/"style.css").read_bytes(),"text/css; charset=utf-8")
+            elif path=="/api/state":
+                self.respond(200,planner.snapshot()|{"demo":demo})
+            else:
+                self.respond(404,{"error":"Niet gevonden."})
+        def do_POST(self):
+            if not self.allowed(): return
+            try:
+                if self.headers.get("X-Planner-CSRF")!=nonce or self.headers.get("Content-Type")!="application/json":
+                    self.respond(403,{"error":"Ververs de pagina."})
+                    return
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<=250000: raise ValueError("Ongeldige aanvraaggrootte.")
+                raw=json.loads(self.rfile.read(size))
+                if not isinstance(raw,dict): raise ValueError("Ongeldige aanvraag.")
+                if self.path=="/api/zone": planner.update_zone(raw)
+                elif self.path=="/api/delete":
+                    if not isinstance(raw.get("entity"),str) or not ENTITY.fullmatch(raw["entity"]): raise ValueError("Ongeldige zone.")
+                    planner.delete_zone(raw["entity"])
+                elif self.path=="/api/override": planner.override(raw)
+                else:
+                    self.respond(404,{"error":"Niet gevonden."});return
+                self.respond(200,{"ok":True})
+            except (ValueError,TypeError,KeyError) as e:
+                self.respond(400,{"error":str(e)})
+            except Exception as e:
+                LOG.warning("Request: %s",type(e).__name__)
+                self.respond(503,{"error":"Opslaan mislukt. Controleer Home Assistant en de app-log."})
+    def loop():
+        while True:
+            try: planner.tick()
+            except Exception as e: LOG.warning("Planner niet beschikbaar: %s",type(e).__name__)
+            time.sleep(15)
+    threading.Thread(target=loop,daemon=True).start()
+    srv=ThreadingHTTPServer(("127.0.0.1" if demo else "0.0.0.0",8099),Handler)
+    LOG.info("Heating Planner gestart (%s)", "demo" if demo else "ingress")
+    srv.serve_forever()
+
+if __name__=="__main__":
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
+    demo="--demo" in sys.argv
+    server(Planner(DemoHA() if demo else HomeAssistant(), "demo-schedules.json" if demo else "/data/schedules.json"),demo)

@@ -1,0 +1,32 @@
+# Gebruik
+
+1. Open de app en kies **Zone toevoegen**. Kies eerst alleen de badkamer.
+2. Stel de gewenste basistemperatuur in (geldt buiten de tijdvakken).
+3. Voeg bijvoorbeeld twee tijdvakken toe op maandag. Kopieer deze dag naar de andere dagen en pas het weekend aan indien gewenst.
+4. Houd het schema eerst uitgeschakeld en sla op. Controleer het weekoverzicht.
+5. Controleer in Home Assistant of de geselecteerde thermostaat in verwarmingsmodus staat en een setpoint accepteert. Zet concurrerende Tado-schema's of automatiseringen voor uitsluitend die zone uit of configureer ze zo dat ze geen setpoints overschrijven. Laat beschermende raam- en vorstbeveiliging actief.
+6. Activeer het schema en sla het op. Binnen ongeveer 15 seconden nadat de app Home Assistant kan bereiken, probeert de planner de huidige geplande temperatuur toe te passen.
+
+## Gedrag
+
+- Planning in de tijdzone van Home Assistant, in graden Celsius.
+- Een tijdvak loopt binnen één kalenderdag. Gebruik 24:00 als eindtijd; splits een tijdvak dat over middernacht loopt.
+- Onbeperkte dagelijkse planning in praktisch gebruik (maximaal 48 blokken per dag); overlap is niet toegestaan.
+- Bij een tijdgrens wordt het nieuwe setpoint toegepast. Handmatige setpointwijzigingen buiten de app mogen tot de volgende tijdgrens blijven staan. Een expliciete override via de app verloopt na de ingestelde duur.
+- De app wijzigt geen HVAC-modus en schakelt de thermostaat niet zelf aan. Bij off, unavailable of een andere modus dan heat/auto wacht de app. Als de thermostaat pas later beschikbaar wordt in hetzelfde nog niet toegepaste tijdvak, probeert de planner alsnog het setpoint toe te passen.
+- App- en HA-herstarts: weekprogramma's en de laatst toegepaste tijdgrens worden opgeslagen in /data/schedules.json. Na een herstart binnen hetzelfde reeds toegepaste blok wordt een setpoint niet routinematig opnieuw gezet. Na een gemiste tijdgrens wordt het huidige programma toegepast. Verlopen tijdelijke instellingen worden opgeruimd.
+- Zomertijd: gebruikt lokale kloktijd; niet-bestaande tijdvakken kunnen worden overgeslagen en bij teruggezette klok kunnen tijdgrenzen zich herhalen.
+- Bij pauzeren of verwijderen blijft de laatst ingestelde temperatuur staan. Stel zo nodig handmatig een andere temperatuur in.
+- De app heeft als HA-besturingsinterface toegang tot de interne Core API. Ingress gebruikt HA-authenticatie en dit menu is alleen voor beheerders. Er zijn geen externe poorten of toegangstokens nodig vanuit de gebruiker.
+- Er is geen externe planningsdienst. De aansturing van Tado kan wel afhankelijk zijn van internet, afhankelijk van je HA-integratie. Controleer of de Tado-overlay/handmatige duur passend ingesteld is. De app forceert geen setpoint elke 15 seconden en corrigeert dus niet automatisch wanneer Tado of een andere automatisering een reeds toegepast setpoint overschrijft.
+- V0.2 ondersteunt verwarmingsentiteiten met één setpoint, niet koel-/verwarmingsbereiken. Aanpassingen aan thuis/afwezig/slapen behoren niet tot deze eerste versie: bestaande regels blijven onaangetast.
+
+## Problemen
+
+Bekijk de app-log bij API-fouten. Stop de app om alle verdere planning te stoppen. De configuratie blijft bewaard. Maak een Home Assistant-back-up voordat je een volgende versie installeert.
+
+## Tijdelijk verwarmen
+
+Op de actieve zone zie je de geplande en werkelijk ingestelde temperatuur. Stel een temperatuur en duur in met de slider (15 minuten tot 12 uur, per 15 minuten) of de snelknoppen. Bevestig met **Tijdelijk instellen**. Na de timer hervat het actuele programma.
+
+Een verschil tussen het reeds toegepaste setpoint en het actuele setpoint wordt getoond als **Afwijking gedetecteerd**. De planner kan niet zien of een wijziging afkomstig is van HomeKit, Tado, een dashboard of een andere automatisering. Bij zo'n afwijking kun je de actuele temperatuur kiezen voor een nieuwe tijdelijke duur, of meteen **Schema hervatten** kiezen. Handmatige afwijkingen worden niet automatisch geforceerd gecorrigeerd vóór de volgende tijdgrens of het einde van een expliciete override.
