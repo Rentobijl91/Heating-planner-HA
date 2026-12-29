@@ -8,7 +8,16 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<header><div class="brand"><div class="app-icon">◷</div><div><h1>Verwarmingsplanner</h1><p>Lokaal weekprogramma</p></div></div><button id="theme" class="secondary" aria-label="Wissel lichte en donkere modus">◐</button></header>
+<header><div class="brand"><div class="app-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="44" height="44" aria-hidden="true" focusable="false">
+  <rect x="1" y="1" width="126" height="126" rx="28" fill="#03A9F4"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M37 73 V34 A10 10 0 0 1 57 34 V73 A18 18 0 1 1 37 73 Z"/>
+    <path d="M47 54 V88"/>
+    <circle cx="87" cy="61" r="21"/>
+    <path d="M87 49 V61 L98 67"/>
+  </g>
+  <circle cx="47" cy="88" r="8" fill="#FFFFFF"/>
+</svg></div><div><h1>Verwarmingsplanner</h1><p>Lokaal weekprogramma</p></div></div><button id="theme" class="secondary" aria-label="Wissel lichte en donkere modus">◐</button></header>
 <main>
 <div id="banner" role="status" hidden></div>
 <div id="loading" class="card loading-card" role="status"><div class="spinner" aria-hidden="true"></div><div><h2>Verwarmingsplanner laden…</h2><p class="muted" id="loadingText">Verbinding met Home Assistant maken.</p><button id="retry" class="secondary" hidden>Opnieuw proberen</button></div></div>

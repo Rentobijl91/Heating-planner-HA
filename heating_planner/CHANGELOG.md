@@ -1,3 +1,7 @@
+# 0.3.3
+- Nieuw eigen Heating Planner-icoon voor de App Store en de webinterface, in Home Assistant-blauw.
+- Herkenbaar thermostaaticoontje in het zijmenu.
+
 # 0.3.2
 - Basistemperatuur zichtbaar in de grijze tijdvakken van het weekoverzicht en in de legenda.
 - Temperatuurvelden met plus- en minknoppen per 0,5 °C en invoer met decimale komma of punt.
