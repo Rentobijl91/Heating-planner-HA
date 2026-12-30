@@ -725,7 +725,8 @@ class Planner:
                                self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent),self.data["pending_resumes"].get(ent))
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
-            sensors=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),"kind":kind}
+            sensors=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),"kind":kind,
+                      "device_class":s.get("attributes",{}).get("device_class")}
                      for ent,s in sorted(all_states.items()) if (kind:=sensor_kind(ent,s))]
             batteries={e:battery_view(z,all_states) for e,z in self.data["zones"].items()}
             windows=deepcopy(self.data["windows"])

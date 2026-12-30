@@ -90,3 +90,6 @@ Open de zone en klap **Raam en batterijen** uit. Koppelingen gelden voor de drie
 ## Activiteitenlogboek
 
 De laatste 200 meldingen blijven lokaal bewaard bij de planning. Filter op ruimte om ook algemene programmawissels te zien. Een aanvraag is geen bevestiging van het fysieke apparaat. Een waargenomen afwijking kan van een gebruiker, integratie of automatisering komen. Het logboek kent die bron niet. Het is geen volledige meetgeschiedenis.
+
+### Sensoren zoeken
+Tik onder **Raam en batterijen** op een veld. De planner sorteert op basis van de zonenaam en sensornamen. Zoek bijvoorbeeld op **Julia** of **raam Julia**. Een zoekopdracht doorzoekt ook de overige geschikte sensoren. Bij raamcontacten kun je de hele lijst bekijken via **Alle sensoren tonen**. Controleer bij gelijknamige sensoren het ID onder de naam. Kies een contact dat bij een open raam de status ‘on’ geeft. Tik daarna op **Opslaan**.

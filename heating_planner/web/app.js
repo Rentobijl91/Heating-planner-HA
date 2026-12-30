@@ -160,17 +160,80 @@ function refreshReadings(){
   label.textContent=item?batteryLabel([item]):"—";
  }
 }
+function sensorText(value){
+ return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+}
+function sensorTitle(s){
+ return (s.name && s.name!==s.entity?s.name:s.entity.split(".").pop()).replace(/_/g," ");
+}
+function sensorChoices(sensors,zone,room,windows,query,showAll){
+ const words=sensorText(query).split(" ").filter(Boolean);
+ const tokens=sensorText(room).split(" ").filter(Boolean);
+ const distinctive=tokens.filter(t=>!["slaapkamer","kamer","lokaal","thermostaat"].includes(t));
+ const keys=distinctive.length?distinctive:tokens;
+ const rows=[];
+ for(const s of sensors){
+  if(windows!==(s.kind==="window")||(!windows&&zone.batteries?.includes(s.entity)))continue;
+  const text=sensorText(sensorTitle(s)+" "+s.entity);
+  if(!words.every(w=>text.includes(w)))continue;
+  const contact=(["window","door","garage_door","opening"].includes(s.device_class)||/raam|deur|contact|window|door|venster/.test(text))
+    && !/beweging|motion|keyboard|toetsenbord|apple tv|rookmelder|deurbel/.test(text);
+  const selected=windows&&zone.window===s.entity;
+  if(windows&&!showAll&&!words.length&&!contact&&!selected)continue;
+  const roomMatch=keys.length&&keys.every(k=>text.split(" ").includes(k));
+  const relevant=windows?contact:/tado|thermosta|radiator|trv/.test(text);
+  const score=(selected?8:0)+(roomMatch?4:0)+(relevant?2:0);
+  rows.push({s,score});
+ }
+ return rows.sort((a,b)=>b.score-a.score||sensorTitle(a.s).localeCompare(sensorTitle(b.s),"nl",{numeric:true})).map(row=>row.s);
+}
+function openSensorPicker(windows){
+ const dialog=$("sensorDialog"),search=$("sensorSearch"),all=$("sensorAll"),list=$("sensorResults");
+ const zone=draft,room=zoneLabel(zone);
+ $("sensorTitle").textContent=(windows?"Raamcontact":"Batterijsensor")+" · "+room;
+ search.value="";all.checked=false;
+ $("sensorClear").hidden=!windows;
+ function choose(id){
+  dialog.close();
+  if(draft!==zone)return;
+  if(windows){
+   if((zone.window||"")===id)return;
+   zone.window=id;
+  }else zone.batteries=[...new Set([...(zone.batteries||[]),id])];
+  mark();renderLinks();
+ }
+ function draw(){
+  $("sensorAllLabel").hidden=!windows||!!sensorText(search.value);
+  const matches=sensorChoices(state.sensors||[],zone,room,windows,search.value,all.checked);
+  list.replaceChildren();list.scrollTop=0;
+  $("sensorCount").textContent=matches.length?matches.length+(matches.length===1?" resultaat":" resultaten"):
+    windows&&!all.checked&&!sensorText(search.value)?"Geen contacten herkend. Kies ‘Alle sensoren tonen’.":"Geen resultaten. Probeer een andere zoekterm.";
+  for(const s of matches){
+   const button=node("button",null,"sensor-choice"),name=sensorTitle(s);
+   button.type="button";
+   button.append(node("strong",name),node("small",s.entity,"muted"));
+   if(windows&&zone.window===s.entity){
+    button.setAttribute("aria-current","true");button.firstChild.textContent="✓ "+name;
+   }
+   button.onclick=()=>choose(s.entity);list.append(button);
+  }
+ }
+ $("sensorClose").onclick=()=>dialog.close();
+ $("sensorClear").onclick=()=>choose("");
+ search.oninput=all.onchange=draw;
+ draw();dialog.showModal();search.focus();
+}
+$("windowSensor").onclick=()=>openSensorPicker(true);
+$("batteryPicker").onclick=()=>openSensorPicker(false);
 function renderLinks(){
  const sensors=state.sensors||[],list=$("linkedBatteries");
  list.replaceChildren();sensorSummary();
- const option=s=>[s.entity,s.name+" · "+s.entity];
- const windows=sensors.filter(s=>s.kind==="window").map(option);
- if(draft.window&&!windows.some(([id])=>id===draft.window))windows.push([draft.window,draft.window+" (onbekend)"]);
- selectOptions($("windowSensor"),[["","Geen raamdetectie"],...windows],draft.window||"");
+ const current=sensors.find(s=>s.entity===draft.window);
+ $("windowSensor").textContent=current?sensorTitle(current):draft.window?draft.window+" (onbekend)":"Geen raamdetectie";
  const ids=draft.batteries||[];
- const choices=sensors.filter(s=>s.kind!=="window"&&!ids.includes(s.entity)).map(option);
- selectOptions($("batteryPicker"),[["",choices.length?"Kies een batterijsensor":"Geen andere batterijsensoren gevonden"],...choices],"");
- $("batteryPicker").disabled=!choices.length||ids.length>=20;
+ const available=sensors.some(s=>s.kind!=="window"&&!ids.includes(s.entity));
+ $("batteryPicker").textContent=ids.length>=20?"Maximaal 20 batterijen":available?"Batterijsensor zoeken":"Geen andere batterijsensoren gevonden";
+ $("batteryPicker").disabled=!available||ids.length>=20;
  const readings=state.batteries?.[draft.entity]||[];
  for(const id of ids){
   const item=readings.find(x=>x.entity===id),name=sensors.find(x=>x.entity===id)?.name||id;
@@ -182,11 +245,6 @@ function renderLinks(){
   row.append(info,del);list.append(row);
  }
 }
-$("windowSensor").onchange=()=>{draft.window=$("windowSensor").value;mark();sensorSummary()};
-$("batteryPicker").onchange=()=>{
- const id=$("batteryPicker").value;if(!id)return;
- draft.batteries=[...new Set([...(draft.batteries||[]),id])];mark();renderLinks();
-};
 function renderActivity(){
  const filter=$("logZone"),list=$("activityList"),events=state.events||[],value=filter.value;
  const names=new Map(state.zones.map(z=>[z.entity,zoneLabel(z)]));

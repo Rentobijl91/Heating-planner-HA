@@ -1,3 +1,7 @@
+# 0.4.1
+- Zoek raamcontacten en batterijsensoren op naam of ID. Sensoren met de kamernaam krijgen voorrang.
+- Bij raamdetectie zie je eerst vermoedelijke contacten. Zoek of toon alle beschikbare kandidaten voor afwijkende namen.
+
 # 0.4.0
 - Inklapbaar activiteitenlogboek met zonefilter en de laatste 200 lokale gebeurtenissen.
 - Optioneel raamcontact per zone. Na 30 seconden open volgt de minimumtemperatuur, twee minuten na sluiten hervat het actuele programma.

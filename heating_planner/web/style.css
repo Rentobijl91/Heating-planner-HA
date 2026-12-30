@@ -129,3 +129,16 @@
 .event-row{display:grid;grid-template-columns:100px 1fr;gap:12px;line-height:1.45;overflow-wrap:anywhere}
 #sensorPanel select,#activityPanel select{max-width:100%;text-overflow:ellipsis}
 #activityPanel{margin-top:16px}
+
+.sensor-open,.sensor-choice{width:100%;text-align:left;background:var(--background);color:var(--primary-text);border:1px solid var(--divider);overflow-wrap:anywhere;padding:10px 12px}
+.sensor-open{display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:400;gap:12px}
+.sensor-open::after{content:"";flex:none;width:9px;height:9px;border:solid var(--primary);border-width:2px 2px 0 0;transform:rotate(45deg);margin-right:5px}
+#sensorDialog{width:min(94vw,560px);max-height:88vh;max-height:88dvh;padding:16px}
+#sensorDialog[open]{display:flex;flex-direction:column;gap:10px}
+.sensor-head,#sensorAllLabel{display:flex;align-items:center;gap:10px;justify-content:space-between;overflow-wrap:anywhere}
+#sensorAllLabel{justify-content:flex-start;min-height:44px;margin:0}
+#sensorResults{overflow-y:auto;overscroll-behavior:contain;padding:4px;margin:-4px;min-height:0}
+.sensor-choice{display:block;font-size:16px}
+.sensor-choice+.sensor-choice{margin-top:7px}
+.sensor-choice small{display:block;margin-top:3px;font-weight:400}
+.sensor-choice[aria-current],.sensor-choice:active{border-color:var(--primary);background:#03a9f414}
