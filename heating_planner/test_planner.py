@@ -706,4 +706,112 @@ class Tests(unittest.TestCase):
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})
+    def test_preheat_cap_latch_restart_and_boundary(self):
+        e=self.z["entity"]
+        self.p.update_zone(self.z|{"preheat":45})
+        self.p.tick(self.now(5,14))
+        self.assertFalse(self.ha.calls)
+        self.p.tick(self.now(5,15))
+        self.assertEqual(self.ha.calls,[(e,22)])
+        self.ha.items[0]["attributes"]["current_temperature"]=21.9
+        p=Planner(self.ha,self.path)
+        p.current=lambda:self.now(5,20)
+        p.tick()
+        plan=p.snapshot()["plans"][e]
+        self.assertTrue(plan["preheating"])
+        self.assertFalse(plan["deviating"])
+        p.tick(self.now(6))
+        self.assertEqual(self.ha.calls,[(e,22)])
+        p.tick(self.now(9))
+        self.assertEqual(self.ha.calls[-1],(e,19))
+
+    def test_preheat_manual_before_and_during(self):
+        self.p.update_zone(self.z|{"preheat":60})
+        a=self.ha.items[0]["attributes"]
+        self.p.tick(self.now(4))
+        a["temperature"]=18.5
+        self.p.tick(self.now(5))
+        self.assertFalse(self.ha.calls)
+        a["temperature"]=19
+        self.p.tick(self.now(5,2))
+        a["temperature"]=20
+        self.p.tick(self.now(5,30))
+        self.assertEqual(len(self.ha.calls),1)
+        self.p.tick(self.now(6))
+        self.assertEqual(len(self.ha.calls),2)
+
+    def test_preheat_override_and_modes(self):
+        e=self.z["entity"]
+        self.p.update_zone(self.z|{"preheat":60})
+        self.p.tick(self.now(4))
+        self.p.data["overrides"][e]={"temp":20,"until":self.now(7).timestamp()}
+        self.p.tick(self.now(5))
+        self.assertEqual(self.ha.calls,[(e,20)])
+        for mode in ("away","vacation"):
+            self.p.data["mode"]["settings"]["manual"]=mode
+            self.p.tick(self.now(5,1))
+            self.p.tick(self.now(5,2))
+            self.assertEqual(self.ha.calls[-1],(e,19))
+
+    def test_preheat_contact_and_missing_measurement(self):
+        contact={"entity_id":"binary_sensor.window","state":"off","attributes":{"device_class":"window"}}
+        self.ha.items.append(contact)
+        self.p.update_zone(self.z|{"preheat":60,"window":contact["entity_id"]})
+        self.p.tick(self.now(4))
+        for m,reading in enumerate(["unknown","on","off"]):
+            contact["state"]=reading
+            if m==2:self.ha.items[0]["attributes"]["current_temperature"]=None
+            self.p.tick(self.now(5,m))
+        self.assertFalse(self.ha.calls)
+
+    def test_preheat_learning_and_temperature_gap(self):
+        e=self.z["entity"]
+        self.p.update_zone(self.z|{"preheat":60})
+        a=self.ha.items[0]["attributes"]
+        a["current_temperature"]=21
+        self.p.tick(self.now(5,29))
+        self.assertFalse(self.ha.calls)
+        self.p.tick(self.now(5,30))
+        self.assertEqual(self.ha.calls,[(e,22)])
+        for i in range(1,12):
+            a["current_temperature"]=21+(i-1)/10
+            self.p.tick(self.now(5,30+i))
+        p=Planner(self.ha,self.path)
+        self.assertLess(p.data["heat_rates"][e],30)
+        p.tick(self.now(9))
+        a["current_temperature"]=21
+        p.tick(self.now(17,30))
+        self.assertEqual(self.ha.calls[-1],(e,19))
+        p.tick(self.now(17,40))
+        self.assertEqual(self.ha.calls[-1],(e,22))
+
+    def test_preheat_midnight_and_disable(self):
+        z=self.zone_with_profiles()
+        z["preheat"]=60
+        z["profiles"]["home"]["days"][2]=[{"start":15,"end":90,"temp":21}]
+        self.p.update_zone(z)
+        self.p.tick(self.now(22))
+        self.p.tick(self.now(23,30))
+        self.assertEqual(self.ha.calls,[(z["entity"],21)])
+        self.p.update_zone(z|{"preheat":0})
+        self.p.tick(self.now(23,31))
+        self.assertEqual(self.ha.calls[-1],(z["entity"],19))
+
+    def test_preheat_warm_room_or_no_time_blocks(self):
+        z=self.z|{"preheat":60}
+        self.p.update_zone(z)
+        self.ha.items[0]["attributes"]["current_temperature"]=22
+        self.p.tick(self.now(4))
+        self.p.tick(self.now(5,59))
+        self.assertFalse(self.ha.calls)
+        self.p.update_zone(z|{"days":[[] for _ in range(7)]})
+        self.ha.items[0]["attributes"]["current_temperature"]=17
+        self.p.tick(self.now(5,59))
+        self.p.tick(self.now(6))
+        self.assertFalse(self.ha.calls)
+
+    def test_preheat_invalid_limit(self):
+        for limit in [True,121,-10,"60"]:
+            with self.assertRaises(ValueError):self.p.update_zone(self.z|{"preheat":limit})
+
 if __name__=="__main__":unittest.main()

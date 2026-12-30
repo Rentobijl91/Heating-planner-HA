@@ -1,3 +1,7 @@
+# 0.5.0
+- Slim voorverwarmen per zone voor Thuis. Standaard uit, met een instelbare grens van 15 tot 120 minuten.
+- De planner leert lokaal uit de opwarming per kamer. De actuele schatting staat bij Basisinstellingen.
+
 # 0.4.1
 - Zoek raamcontacten en batterijsensoren op naam of ID. Sensoren met de kamernaam krijgen voorrang.
 - Bij raamdetectie zie je eerst vermoedelijke contacten. Zoek of toon alle beschikbare kandidaten voor afwijkende namen.

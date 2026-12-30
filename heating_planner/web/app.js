@@ -399,6 +399,7 @@ function overrideExplanation(plan){
   return "Afwijking gedetecteerd. De planner start binnen ongeveer 15 seconden de standaardduur van "+formatDuration(state.mode?.settings?.manual_hold_minutes??60)+".";
  }
  if(scheduleMismatch(plan))return "Home Assistant meldt nog "+displayTemp(plan.actual)+" in plaats van "+displayTemp(plan.scheduled)+". Kies Schema hervatten om de geplande temperatuur direct opnieuw te sturen.";
+ if(plan.preheating)return "Slim voorverwarmen voor het tijdvak van "+formatDeadline(new Date(plan.next_boundary))+" · "+displayTemp(plan.scheduled)+".";
  if(plan.next_boundary)return "Volgend tijdvak: "+formatDeadline(new Date(plan.next_boundary))+".";
  return "Geen tijdvakken ingesteld. De basistemperatuur geldt de hele week.";
 }
@@ -408,7 +409,7 @@ function compactTimer(plan){
  if(!end)return displayTemp(plan.actual);
  return displayTemp(plan.override_until?plan.expected:plan.actual)+" tot "+formatDeadline(new Date(end*1000));
 }
-function renderStatus(){if(!draft)return;renderName();const e=entityFor(draft.entity);$("zoneInfo").title=draft.entity;$("zoneInfo").textContent=e?displayTemp(e.current)+" gemeten"+(state.status?.[draft.entity]?" · "+state.status[draft.entity]:""):"Thermostaat niet beschikbaar";
+function renderStatus(){if(!draft)return;renderHeatRate();renderName();const e=entityFor(draft.entity);$("zoneInfo").title=draft.entity;$("zoneInfo").textContent=e?displayTemp(e.current)+" gemeten"+(state.status?.[draft.entity]?" · "+state.status[draft.entity]:""):"Thermostaat niet beschikbaar";
  const plan=state.plans?.[draft.entity],saved=state.zones.find(z=>z.entity===draft.entity);
  $("overrideSection").hidden=!saved?.enabled;$("scheduleTarget").textContent=displayTemp(plan?.scheduled);$("scheduleTarget").previousElementSibling.textContent="Volgens schema · "+(profileNames[plan?.profile]||profileNames[state.mode?.active]||"Thuis");$("actualTarget").textContent=displayTemp(e?.target);
  const paused=state.windows?.[draft.entity]?.paused;
@@ -634,13 +635,21 @@ function saveBlockEdit(){
  if(block)Object.assign(block,next);else blocks.push(next);
  profile().days[day]=sortedBlocks(blocks);mark();$("blockDialog").close();renderWeek();renderDay();
 }
-function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderLinks();renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);syncSaveButtons();$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
+function renderHeatRate(){
+ const rate=state.heat_rates?.[draft.entity];
+ $("heatRate").textContent=draft.preheat?(rate?"Geleerd voor deze kamer · "+Math.round(rate)+" min per graad":"Eerste schatting · 30 min per graad"):"";
+}
+function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderLinks();$("preheat").value=String(draft.preheat||0);renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);syncSaveButtons();$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
 function openAdd(){if(!canLeave())return;const choices=state.entities.filter(e=>!state.zones.some(z=>z.entity===e.entity));if(!choices.length){notify("Geen ongebruikte verwarmingszones beschikbaar.",true);return}$("entity").replaceChildren();choices.forEach(e=>{const o=node("option",cleanFriendlyName(e.name,e.entity)+" · "+e.entity);o.value=e.entity;$("entity").append(o)});$("addDialog").showModal()}
 $("add").onclick=openAdd;$("emptyAdd").onclick=openAdd;
 $("addDialog").addEventListener("close",()=>{if($("addDialog").returnValue==="default"){const e=entityFor($("entity").value);if(e){setDraft(makeDraft(e));mark()}}});
 $("name").oninput=()=>{draft.name=$("name").value;mark();renderName();renderZones()};
 $("autoName").onchange=()=>{draft.name_mode=$("autoName").checked?"auto":"custom";if(draft.name_mode==="auto")draft.name=automaticName(draft);mark();renderName(true);renderZones();if(draft.name_mode==="custom")$("name").focus()};
 setupTemperatureInput($("base"),"Basistemperatuur",value=>{profile().base=value;mark();renderWeek();renderDay()});
+$("preheat").onchange=()=>{
+ draft.preheat=Number($("preheat").value);
+ renderHeatRate();mark();
+};
 $("enabled").onchange=()=>{draft.enabled=$("enabled").checked;mark()};
 for(const id of ["overrideSection","weekPanel","dayPanel","basePanel"]){
  const panel=$(id),key="heating-planner.panel."+id;

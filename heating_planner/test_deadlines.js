@@ -49,3 +49,8 @@ assert.equal(ctx.batteryLabel([{level:null,low:false}]),"OK");
 assert.equal(ctx.batteryLabel([]),"");
 assert.match(ctx.windowLabel({reading:"on",paused:true}),/pauze/);
 assert.match(ctx.windowLabel({reading:"off",paused:true}),/wachttijd/);
+
+const warming={available:true,preheating:true,scheduled:22,actual:22,next_boundary:"2026-12-29T18:00:00+01:00"};
+assert.match(ctx.overrideExplanation(warming),/voorverwarmen.*18:00.*22/);
+assert.equal(ctx.canResume(warming),false);
+assert.match(ctx.overrideExplanation({...warming,deviating:true,actual:18}),/Afwijking/);

@@ -142,3 +142,5 @@
 .sensor-choice+.sensor-choice{margin-top:7px}
 .sensor-choice small{display:block;margin-top:3px;font-weight:400}
 .sensor-choice[aria-current],.sensor-choice:active{border-color:var(--primary);background:#03a9f414}
+
+.preheat-settings{border-top:1px solid var(--divider);padding-top:16px;margin-top:16px}

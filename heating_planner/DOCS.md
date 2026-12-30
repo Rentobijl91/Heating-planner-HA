@@ -93,3 +93,13 @@ De laatste 200 meldingen blijven lokaal bewaard bij de planning. Filter op ruimt
 
 ### Sensoren zoeken
 Tik onder **Raam en batterijen** op een veld. De planner sorteert op basis van de zonenaam en sensornamen. Zoek bijvoorbeeld op **Julia** of **raam Julia**. Een zoekopdracht doorzoekt ook de overige geschikte sensoren. Bij raamcontacten kun je de hele lijst bekijken via **Alle sensoren tonen**. Controleer bij gelijknamige sensoren het ID onder de naam. Kies een contact dat bij een open raam de status ‘on’ geeft. Tik daarna op **Opslaan**.
+
+### Slim voorverwarmen
+
+Kies een zone en open **Basisinstellingen → Slim voorverwarmen · Thuis**. Kies hoeveel minuten eerder de verwarming maximaal mag starten en druk op **Opslaan**. Standaard staat de functie uit. Gebruik als begintijd het moment waarop je de ruimte warm wilt hebben. Laat je oude opwarmmarge dan weg.
+
+Voorbeeld bij 20 °C gemeten en 22 °C gewenst om 07.00 uur. Met de eerste schatting van 30 minuten per graad en een grens van 45 minuten start de planner om 06.15 uur. Hij vraagt direct 22 °C en houdt dit doel vast tot het tijdvak begint. De eindtijd blijft gelijk. De werkelijke temperatuur op de begintijd hangt af van de beschikbare warmte.
+
+De planner kijkt alleen naar het eerstvolgende tijdvak met een hogere instelling in Thuis. Afwezig en Vakantie blijven ongewijzigd. Een tijdelijke instelling, afwijkend handmatig setpoint, ontbrekende kamertemperatuur of open of onbekend gekoppeld raam blokkeert een nieuwe vervroegde start. Bij een open raam blijft de bestaande raampauze gelden. Een handmatige aanpassing tijdens het voorverwarmen blijft gelden tot de normale tijdvakgrens.
+
+De planner bewaart lokaal per zone een gewogen gemiddelde van de minuten per graad. Elke bruikbare meting telt voor 30% mee. Hij meet bij een bevestigd hoger setpoint tot de kamer bijna op temperatuur is of een uur is verstreken. Korte metingen onder vijf minuten en stijgingen onder 0,4 °C tellen niet mee. De schatting blijft tussen 5 en 120 minuten per graad. Dit is een benadering zonder weersvoorspelling of directe aansturing van de warmtebron.

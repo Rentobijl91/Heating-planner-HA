@@ -50,7 +50,12 @@
 <p class="muted day-hint">Sleep het midden om te verplaatsen, of de randen om de duur aan te passen. Tik voor exacte tijden en temperatuur. <span class="scroll-hint">Veeg over de urenbalk voor de rest van de dag.</span></p>
 <div id="blocks" class="day-blocks"></div>
 <div class="day-actions"><button id="newBlock" type="button">+ Tijdvak</button><button class="secondary" id="copyDay" type="button">Kopieer deze dag</button><button id="saveSchedule" type="button" disabled>Opslaan</button></div></details>
-<details class="settings card fold" id="basePanel"><summary><strong>Basisinstellingen</strong><span id="baseSummary" class="muted"></span></summary><div class="fields"><div class="name-field"><label>Zonenaam<input id="name" maxlength="80"></label><label class="switch auto-name"><input id="autoName" type="checkbox"><span>Naam uit Home Assistant</span></label></div><div class="temp-field"><label for="base">Basistemperatuur (°C)</label><input id="base" type="text" inputmode="decimal"></div></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p></details>
+<details class="settings card fold" id="basePanel"><summary><strong>Basisinstellingen</strong><span id="baseSummary" class="muted"></span></summary><div class="fields"><div class="name-field"><label>Zonenaam<input id="name" maxlength="80"></label><label class="switch auto-name"><input id="autoName" type="checkbox"><span>Naam uit Home Assistant</span></label></div><div class="temp-field"><label for="base">Basistemperatuur (°C)</label><input id="base" type="text" inputmode="decimal"></div></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p>
+<div class="preheat-settings">
+<label for="preheat">Slim voorverwarmen · Thuis</label>
+<select id="preheat" aria-describedby="heatHint"><option value="0">Uit</option><option value="15">Maximaal 15 minuten eerder</option><option value="30">Maximaal 30 minuten eerder</option><option value="45">Maximaal 45 minuten eerder</option><option value="60">Maximaal 60 minuten eerder</option><option value="90">Maximaal 90 minuten eerder</option><option value="120">Maximaal 120 minuten eerder</option></select>
+<p class="muted" id="heatHint">Bij Thuis is de begintijd het moment waarop je de kamer warm wilt hebben. De planner leert hoe snel deze kamer opwarmt.</p>
+<p class="muted" id="heatRate"></p></div></details>
 
 <details class="card fold" id="sensorPanel"><summary><strong>Raam en batterijen</strong><span id="linkedCount" class="muted"></span></summary>
 <label for="windowSensor">Raamcontact</label><button type="button" class="sensor-open" aria-haspopup="dialog" id="windowSensor"></button>

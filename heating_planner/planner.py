@@ -77,6 +77,10 @@ def validate_zone(raw, state):
         if raw["name_mode"] not in ("auto","custom"):
             raise ValueError("Ongeldige naaminstelling.")
         zone["name_mode"]=raw["name_mode"]
+    lead=raw.get("preheat",0)
+    if type(lead)!=int or lead not in (0,15,30,45,60,90,120):
+        raise ValueError("Ongeldige voorverwarmtijd.")
+    if lead:zone["preheat"]=lead
     return zone
 
 def validate_profile(raw,lo,hi,step):
@@ -139,9 +143,35 @@ def segment(zone, now, mode="home"):
     return key,scheduled,boundary
 
 
+def early_block(zone,now,mode,regular):
+    """Only advance an actual upward home block, never the return to base."""
+    key,target,edge=regular
+    if mode!="home" or not zone.get("preheat") or not edge:
+        return None
+    remaining=edge.timestamp()-now.timestamp()
+    if not 0<remaining<=60*zone["preheat"]:
+        return None
+    # Ignore nonexistent local start times in the spring DST gap.
+    if dt.datetime.fromtimestamp(edge.timestamp(),edge.tzinfo)!=edge:
+        return None
+    blocks=profile_for(zone,mode)["days"][edge.weekday()]
+    for block in blocks:
+        if block["start"]==edge.hour*60+edge.minute and block["temp"]>target:
+            return f'early:{key}:{edge.timestamp()}:{block["temp"]}',block["temp"],edge
+    return None
+
+def effective_segment(zone,now,mode,applied):
+    regular=segment(zone,now,mode)
+    early=early_block(zone,now,mode,regular)
+    return early if early and applied==early[0] else regular
+
+def measured(state):
+    value=state.get("attributes",{}).get("current_temperature")
+    return value if type(value) in (float,int) and -20<=value<=50 else None
+
 def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None, pending_resume=None):
     """Describe actual vs planned setpoints without inferring the source of a change."""
-    key, scheduled, next_boundary = segment(zone, now, mode)
+    key, scheduled, next_boundary = effective_segment(zone,now,mode,applied)
     override = override if override and override["until"] > now.timestamp() else None
     target = override["temp"] if override else scheduled
     effective_key = f'override:{override["until"]}' if override else key
@@ -158,6 +188,7 @@ def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None
     return {
         "profile": mode,
         "scheduled": scheduled,
+        "preheating": key.startswith("early:") and not override,
         "expected": target,
         "actual": actual,
         "next_boundary": next_boundary.isoformat() if next_boundary else None,
@@ -319,6 +350,7 @@ class Planner:
     def __init__(self,ha,path):
         self.ha,self.path=ha,Path(path)
         self.lock=threading.RLock()
+        self.samples={}
         self.status={}
         self.info={}
         self.data={"zones":{},"applied":{},"overrides":{}}
@@ -329,6 +361,7 @@ class Planner:
             self.data=loaded
         self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
         self.data["mode"]["settings"].setdefault("manual_hold_minutes",DEFAULT_SETTINGS["manual_hold_minutes"])
+        self.data.setdefault("heat_rates",{})
         self.data.setdefault("events",[])
         self.data.setdefault("windows",{})
         self.data.setdefault("deviations",{})
@@ -459,6 +492,7 @@ class Planner:
             if before!=zone:
                 if before and (before.get("window")!=zone.get("window") or not zone["enabled"]):
                     self.data["windows"].pop(entity,None)
+                self.samples.pop(entity,None)
                 self.data["zones"][entity]=zone
                 self.event(entity,"Zone opgeslagen" if zone["enabled"] else "Zone opgeslagen · schema uit")
                 self.sync_zone_order()
@@ -475,6 +509,8 @@ class Planner:
         with self._config_change():
             for k in ("zones","applied","overrides","manual_holds","pending_resumes","windows","deviations"):
                 self.data[k].pop(entity,None)
+            self.data["heat_rates"].pop(entity,None)
+            self.samples.pop(entity,None)
             self.status.pop(entity,None)
             self.sync_zone_order()
             self.save()
@@ -543,7 +579,7 @@ class Planner:
             if not state or not valid_climate(state) or state.get("state") not in ("heat","auto"):
                 raise ValueError("Thermostaat uit of niet beschikbaar. Hervatten is nog niet uitgevoerd.")
             mode,_=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
-            key,target,_=segment(z,now,mode)
+            key,target,_=effective_segment(z,now,mode,self.data["applied"].get(ent))
             temp(target,*limits(state))
             self.data["overrides"].pop(ent,None)
             self.data["applied"].pop(ent,None)
@@ -583,6 +619,29 @@ class Planner:
             self.save()
             return {"temporary_state":"pending" if ent in self.data["pending_resumes"] else "confirmed",
                     "target":target,"until":until}
+    def learn_heat(self,ent,now,current,target):
+        """One bounded observation per continuous demand, held in memory only."""
+        ts=now.timestamp()
+        prev=self.samples.get(ent)
+        if not prev or prev["target"]!=target or not 0<=ts-prev["last"]<=180:
+            self.samples[ent]={"target":target,"start":ts,"last":ts,"initial":current}
+            return False
+        prev["last"]=ts
+        minutes=(ts-prev["start"])/60
+        rise=current-prev["initial"]
+        if prev.get("done") or minutes>180 or current<prev["initial"]-.3:
+            prev["done"]=True
+            return False
+        if current<target-.1 and minutes<60:
+            return False
+        prev["done"]=True
+        if minutes<5 or rise<.4 or target-prev["initial"]<.4:
+            return False
+        observed=max(5,min(120,minutes/rise))
+        rates=self.data["heat_rates"]
+        rates[ent]=round(.7*rates.get(ent,30)+.3*observed,2)
+        return True
+
     def tick(self,now=None):
         with self.lock:
             if not any(z["enabled"] for z in self.data["zones"].values()):
@@ -595,6 +654,7 @@ class Planner:
             previous_event=self.data["events"][:1]
             old_windows=deepcopy(self.data["windows"])
             if mode!=self.data["mode"]["active"]:
+                self.samples.clear()
                 self.data["mode"]["active"]=mode
                 self.event(None,"Programma · "+{"home":"Thuis","away":"Afwezig","vacation":"Vakantie"}[mode],now)
                 # A switch of program is an explicit new schedule boundary.
@@ -614,6 +674,7 @@ class Planner:
                     continue
                 try:
                     if self.window_tick(ent,z,all_states,now):
+                        self.samples.pop(ent,None)
                         self.pause_heat(ent,states.get(ent),now)
                         continue
                     key,target,next_boundary=segment(z,now,mode)
@@ -634,13 +695,28 @@ class Planner:
                         changed=True
                     s=states.get(ent)
                     if not s:
+                        self.samples.pop(ent,None)
                         self.status[ent]="Niet beschikbaar"
                         continue
                     if s["state"] not in ("heat","auto"):
+                        self.samples.pop(ent,None)
                         self.status[ent]="Thermostaat uit / andere modus — niet aangepast"
                         continue
-                    temp(target,*limits(s))
                     pending=self.data["pending_resumes"].get(ent)
+                    applied=self.data["applied"].get(ent)
+                    current=measured(s)
+                    actual=s["attributes"]["temperature"]
+                    clear=not z.get("window") or self.data["windows"][ent]["reading"]=="off"
+                    eligible=z.get("preheat") and mode=="home" and not override and clear and not warning and current is not None
+                    early=None if override else early_block(z,now,mode,(key,target,next_boundary))
+                    if early:
+                        # Keep a started run stable as the measured temperature rises.
+                        started=applied==early[0] or (pending and pending["key"]==early[0])
+                        if started or (eligible and not pending and applied==key and abs(actual-target)<1e-5
+                              and early[2].timestamp()-now.timestamp()<=60*(early[1]-current)*self.data["heat_rates"].get(ent,30)):
+                            key,target,next_boundary=early
+                    heating=key.startswith("early:")
+                    temp(target,*limits(s))
                     if pending:
                         if pending["key"]==key:
                             if self._process_resume(ent,s,now): changed=True
@@ -648,7 +724,9 @@ class Planner:
                         # A real schedule boundary or program switch supersedes a stale request.
                         self.data["pending_resumes"].pop(ent,None)
                         changed=True
-                    actual=s["attributes"]["temperature"]
+                    if eligible and abs(actual-target)<1e-5 and (heating or target>profile_for(z,mode)["base"]):
+                        if self.learn_heat(ent,now,current,target):changed=True
+                    else:self.samples.pop(ent,None)
                     deviations=self.data["deviations"]
                     if self.data["applied"].get(ent)==key and abs(actual-target)>1e-5:
                         if deviations.get(ent)!=actual:
@@ -662,7 +740,7 @@ class Planner:
                         # interval identity already determines when the planner resumes.
                         if override or next_boundary is not None or abs(actual-target)<=1e-5:
                             if holds.pop(ent,None) is not None: changed=True
-                            self.status[ent]="Tijdelijk actief" if override else "Schema actief"
+                            self.status[ent]="Tijdelijk actief" if override else "Voorverwarmen" if heating and abs(actual-target)<1e-5 else "Schema actief"
                             continue
                         # Constant program: a dashboard/HomeKit deviation gets a durable
                         # fallback timer. Each newly detected target starts that timer anew.
@@ -682,11 +760,11 @@ class Planner:
                         changed=True
                     if abs(s["attributes"]["temperature"]-target)>1e-5:
                         self.ha.set_temp(ent,target)
-                        self.event(ent,f"Schema · {target:g} °C aangevraagd",now)
+                        self.event(ent,("Voorverwarmen" if heating else "Schema")+f" · {target:g} °C aangevraagd",now)
                         LOG.info("Setpoint %s: %s °C",ent,target)
                     self.data["applied"][ent]=key
                     changed=True
-                    self.status[ent]="Tijdelijk actief" if override else "Schema actief"
+                    self.status[ent]="Tijdelijk actief" if override else "Voorverwarmen" if heating and abs(actual-target)<1e-5 else "Schema actief"
                 except Exception as e:
                     if not self.status.get(ent,"").startswith("Setpoint niet toegepast"):
                         self.event(ent,"Instellen mislukt · controleer thermostaat",now)
@@ -732,7 +810,7 @@ class Planner:
             windows=deepcopy(self.data["windows"])
             for e,w in windows.items():
                 if e in plans and w.get("paused"):plans[e]["available"]=False
-            return {"events":deepcopy(self.data["events"]),"windows":windows,"sensors":sensors,"batteries":batteries,
+            return {"heat_rates":deepcopy(self.data["heat_rates"]),"events":deepcopy(self.data["events"]),"windows":windows,"sensors":sensors,"batteries":batteries,
                 "time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
                 "entities":entities,"zones":[deepcopy(self.data["zones"][ent]) for ent in self.data["zone_order"]],"overrides":deepcopy(self.data["overrides"]),
                 "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
