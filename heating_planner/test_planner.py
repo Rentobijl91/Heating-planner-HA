@@ -572,6 +572,37 @@ class Tests(unittest.TestCase):
             self.p.override({"entity":ent,"temp":20,"minutes":30})
         self.assertEqual(self.p.data["overrides"][ent],before)
 
+    def test_failed_config_write_restores_active_plan_and_timer(self):
+        z=self.zone_with_profiles()
+        self.p.update_zone(z)
+        self.p.current=lambda:self.now(17)
+        self.p.override({"entity":z["entity"],"temp":20,"minutes":45})
+        before=deepcopy(self.p.data)
+        def fail():
+            raise OSError("disk full")
+        self.p.save=fail
+        z["profiles"]["home"]["base"]=20
+        for action in (lambda:self.p.update_zone(z),lambda:self.p.delete_zone(z["entity"]),
+                       lambda:self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away"})):
+            with self.assertRaises(OSError): action()
+            self.assertEqual(self.p.data,before)
+
+    def test_stale_zone_cannot_overwrite_or_recreate(self):
+        z=self.zone_with_profiles()
+        first=self.p.update_zone(z|{"expected_zone":None})
+        stale=deepcopy(first)
+        z["profiles"]["away"]["base"]=15
+        second=self.p.update_zone(z|{"expected_zone":first})
+        self.assertEqual(second["profiles"]["away"]["base"],15)
+        stale["profiles"]["home"]["base"]=21
+        with self.assertRaisesRegex(ValueError,"intussen"):
+            self.p.update_zone(stale|{"expected_zone":first})
+        self.assertEqual(self.p.data["zones"][z["entity"]],second)
+        self.p.delete_zone(z["entity"])
+        with self.assertRaisesRegex(ValueError,"intussen"):
+            self.p.update_zone(stale|{"expected_zone":first})
+        self.assertFalse(self.p.data["zones"])
+
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

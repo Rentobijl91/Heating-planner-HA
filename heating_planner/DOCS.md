@@ -7,6 +7,12 @@
 5. Controleer in Home Assistant of de geselecteerde thermostaat in verwarmingsmodus staat en een setpoint accepteert. Zet concurrerende Tado-schema's of automatiseringen voor uitsluitend die zone uit of configureer ze zo dat ze geen setpoints overschrijven. Laat beschermende raam- en vorstbeveiliging actief.
 6. Activeer het schema en sla het op. Binnen ongeveer 15 seconden nadat de app Home Assistant kan bereiken, probeert de planner de huidige geplande temperatuur toe te passen.
 
+## Inklappen
+
+Tik op de kop van Tijdelijk verwarmen, Weekoverzicht, de gekozen dag of Basisinstellingen. Alleen het weekoverzicht begint uitgeklapt. De stand geldt voor alle ruimtes in dezelfde browser, zolang die lokale opslag toestaat. Tik op een dagnaam om de details te openen. Inklappen verandert het schema niet. Gebruik Opslaan om de wijzigingen te bewaren.
+
+Als een andere gebruiker of een ander apparaat dezelfde zone heeft aangepast, weigert de nieuwe interface de oudere bewerking bij het opslaan. Noteer je aanpassingen en herlaad de pagina om de laatste versie te zien. Vernieuw oude tabbladen na een update.
+
 ## Tijdvakken bewerken
 
 - Tik op een blauw tijdvak voor de begintijd, eindtijd en temperatuur. Met de plus- en minknoppen pas je tijden per 15 minuten en temperaturen per 0,5 °C aan; exacte tijden invoeren blijft mogelijk, inclusief 24:00 als eindtijd.

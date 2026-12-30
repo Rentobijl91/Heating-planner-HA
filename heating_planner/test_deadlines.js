@@ -37,3 +37,6 @@ assert.equal(ctx.overrideInputValue({...temporary,deviating:true},19,16),19);
 assert.equal(ctx.overrideInputValue(null,16,19),16);
 assert.equal(ctx.canResume({...temporary,temporary_state:"pending"}),true);
 console.log("Alle tests voor tijdelijke instelwaarde en bevestiging geslaagd.");
+assert.match(ctx.compactTimer(temporary),/18.5° tot vandaag om 15:33/);
+assert.equal(ctx.compactTimer({available:false}),"Niet beschikbaar");
+assert.equal(ctx.compactTimer({available:true,actual:16}),"16°");

@@ -32,26 +32,27 @@
 <div id="empty" class="card empty" hidden><h2>Maak je eerste weekprogramma</h2><p>Kies een thermostaat, stel je basistemperatuur in en voeg de gewenste verwarmingsmomenten toe.</p><button id="emptyAdd">Zone toevoegen</button></div>
 <section id="editor" hidden>
 <div class="card edithead"><div><h2 id="zoneTitle"></h2><p id="zoneInfo" class="muted"></p></div><label class="switch"><input id="enabled" type="checkbox"><span>Schema actief</span></label></div>
-<section class="card override-card" id="overrideSection">
-<div class="section-title"><h2>Tijdelijk verwarmen</h2><span id="overrideBadge" class="status-chip" hidden></span></div>
+<details class="card fold override-card" id="overrideSection">
+<summary><strong>Tijdelijk verwarmen</strong><span id="timerSummary" class="muted"></span><span id="overrideBadge" class="status-chip" hidden></span></summary>
 <div class="temperatures"><div><span class="muted">Volgens schema</span><strong id="scheduleTarget">—</strong></div><div><span class="muted">Ingestelde temperatuur</span><strong id="actualTarget">—</strong></div></div>
 <p id="overrideInfo" class="muted" role="status">Stel tijdelijk een andere temperatuur in.</p>
 <div class="override-controls"><div class="temp-field"><label for="overrideTemp">Temperatuur (°C)</label><input id="overrideTemp" type="text" inputmode="decimal"></div>
 <div class="duration-control"><div class="duration-heading"><label for="duration">Duur</label><output id="durationText" for="duration">1 uur</output></div><input id="duration" type="range" min="15" max="720" step="15" value="60" aria-label="Duur tijdelijke temperatuur in minuten"><div class="duration-scale"><span>15 min</span><span>6 uur</span><span>12 uur</span></div></div></div>
 <div class="quick-durations" id="quickDurations"><button data-minutes="30" class="secondary" type="button">30 min</button><button data-minutes="60" class="secondary active" type="button">1 uur</button><button data-minutes="120" class="secondary" type="button">2 uur</button><button data-minutes="240" class="secondary" type="button">4 uur</button></div>
 <div class="action-footer"><span id="durationEnd" class="muted">Na bevestigen: schema hervat over 1 uur</span><div class="actions"><button id="override">Tijdelijk instellen</button><button id="resume" class="secondary">Schema hervatten</button></div></div>
-</section>
+</details>
 <div class="profile-bar card"><div class="section-title"><h2>Weekprogramma's</h2><span id="profileHint" class="muted"></span></div><div id="profileTabs" class="profile-tabs" role="tablist" aria-label="Programma kiezen"></div></div>
-<div class="overview card"><div class="section-title"><h2>Weekoverzicht</h2><div class="legend"><span><i class="base"></i><span id="baseLegend">Basis</span></span><span><i class="warm"></i>Verwarmen</span></div></div>
-<div id="axis" class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div><div id="week"></div><p class="muted hint">Tik op een blauw tijdvak om het te bewerken of op grijs om er een toe te voegen. Sleep een blauw blok om het te verplaatsen.</p></div>
-<section class="card day-editor"><div class="section-title"><h2 id="dayTitle">Maandag</h2><button id="newBlock" type="button">+ Tijdvak</button></div>
+<details class="overview card fold" id="weekPanel" open><summary><strong>Weekoverzicht</strong><span class="legend"><span><i class="base"></i><span id="baseLegend">Basis</span></span><span><i class="warm"></i>Verwarmen</span></span></summary>
+<div id="axis" class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div><div id="week"></div><p class="muted hint">Tik op een blauw tijdvak om het te bewerken of op grijs om er een toe te voegen. Sleep een blauw blok om het te verplaatsen.</p></details>
+<details class="card fold day-editor" id="dayPanel"><summary><strong id="dayTitle">Maandag</strong><span class="muted" id="dayCount"></span></summary>
 <div id="dayTabs" class="tabs" aria-label="Dag kiezen"></div>
 <div id="dayTimeline" class="day-timeline" tabindex="0" aria-label="Tijdlijn geselecteerde dag, horizontaal scrollbaar"></div>
 <p class="muted day-hint">Sleep het midden om te verplaatsen, of de randen om de duur aan te passen. Tik voor exacte tijden en temperatuur. <span class="scroll-hint">Veeg over de urenbalk voor de rest van de dag.</span></p>
 <div id="blocks" class="day-blocks"></div>
-<div class="day-actions"><button class="secondary" id="copyDay" type="button">Kopieer deze dag</button><button id="saveSchedule" type="button" disabled>Opslaan</button></div></section>
-<div class="settings card"><div class="section-title"><h2>Basisinstellingen</h2></div><div class="fields"><div class="name-field"><label>Zonenaam<input id="name" maxlength="80"></label><label class="switch auto-name"><input id="autoName" type="checkbox"><span>Naam uit Home Assistant</span></label></div><div class="temp-field"><label for="base">Basistemperatuur (°C)</label><input id="base" type="text" inputmode="decimal"></div></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p></div>
+<div class="day-actions"><button id="newBlock" type="button">+ Tijdvak</button><button class="secondary" id="copyDay" type="button">Kopieer deze dag</button><button id="saveSchedule" type="button" disabled>Opslaan</button></div></details>
+<details class="settings card fold" id="basePanel"><summary><strong>Basisinstellingen</strong><span id="baseSummary" class="muted"></span></summary><div class="fields"><div class="name-field"><label>Zonenaam<input id="name" maxlength="80"></label><label class="switch auto-name"><input id="autoName" type="checkbox"><span>Naam uit Home Assistant</span></label></div><div class="temp-field"><label for="base">Basistemperatuur (°C)</label><input id="base" type="text" inputmode="decimal"></div></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p></details>
 
+<p id="saveError" class="order-error" role="alert" hidden></p>
 <div class="bottom"><button class="danger secondary" id="remove">Zone verwijderen</button><div class="actions"><button id="cancel" class="secondary">Annuleren</button><button id="save">Opslaan</button></div></div>
 </section>
 </main>

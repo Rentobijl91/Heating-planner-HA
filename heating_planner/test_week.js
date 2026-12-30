@@ -68,12 +68,12 @@ function element(tag,text,cls){
   showModal(){this.open=true},
   close(){this.open=false}};
 }
-const dom={week:element("div"),baseLegend:element("span")};
+const dom={baseSummary:element("span"),dayCount:element("span"),dayPanel:{open:false,scrollIntoView(){}},week:element("div"),baseLegend:element("span")};
 const days=["Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag","Zaterdag","Zondag"];
 const home={base:17.5,days:[[{start:360,end:480},{start:1080,end:1200}],...Array.from({length:6},()=>[])]};
 home.days[0].forEach(b=>b.temp=22.5);
 const away={base:15.5,days:Array.from({length:7},()=>[])};
-Object.assign(ctx,{node:element,$:id=>dom[id],draft:{},state:{},days,selectedDay:0,activeDrag:null,
+Object.assign(ctx,{node:element,$:id=>dom[id],draft:{},state:{},days,selectedDay:0,selectedProfile:"home",profileNames:{home:"Thuis",away:"Afwezig"},activeDrag:null,
  profile:()=>home,displayTemp:value=>Number.isFinite(value)?value.toLocaleString("nl-NL")+"°":"—",
  timeText:m=>String(m),chooseDay:()=>{}});
 run("function setupTemperatureInput(","function displayTemp(");
@@ -87,7 +87,7 @@ assert.deepEqual(gray.map(e=>e.children[0].textContent),["17,5°","17,5°","17,5
 assert.deepEqual(gray.map(e=>e.style.left),["0%",(480/1440*100)+"%",(1200/1440*100)+"%"]);
 assert.equal(track.children.filter(e=>e.className==="segment").length,2);
 assert.equal(dom.week.children[1].children[1].children.filter(e=>e.className==="base-segment")[0].style.width,"100%");
-ctx.profile=()=>away;ctx.renderWeek();
+ctx.selectedProfile="away";ctx.profile=()=>away;ctx.renderWeek();
 assert.equal(dom.baseLegend.textContent,"Basis 15,5°");
 assert.equal(dom.week.children[0].children[1].children.filter(e=>e.className==="base-segment")[0].children[0].textContent,"15,5°");
 
@@ -173,3 +173,28 @@ assert.equal(home.days[0].length,3);
 assert.equal(marks,4);
 assert.equal(away.days[0].length,0,"edits do not affect other programs");
 console.log("Tijdvakdialoog, tikken, slepen, uitrekken, annuleren en overlapbeveiliging geslaagd met DOM-test.");
+
+assert.equal(dom.dayCount.textContent,"3 tijdvakken");
+assert.equal(dom.dayPanel.open,false);
+dom.week.children[1].children[0].onclick();
+assert.equal(dom.dayPanel.open,true);
+assert.equal(dom.dayTitle.textContent,"Dinsdag");
+assert.equal(dom.dayCount.textContent,"0 tijdvakken");
+dom.dayPanel.open=false;
+ctx.renderDay();ctx.renderWeek();
+assert.equal(dom.dayPanel.open,false);
+assert.equal(dom.baseSummary.textContent,"Thuis · 17,5°");
+const folds=["overrideSection","weekPanel","dayPanel","basePanel"];
+const savedPanels=new Map([["heating-planner.panel.dayPanel","open"]]);
+ctx.localStorage={getItem:k=>savedPanels.get(k)??null,setItem:(k,v)=>savedPanels.set(k,v)};
+for(const id of folds)dom[id]={open:id==="weekPanel",addEventListener(type,fn){this[type]=fn}};
+run('for(const id of ["overrideSection",','$("newBlock").onclick=');
+assert.equal(dom.dayPanel.open,true);
+assert.equal(dom.weekPanel.open,true);
+assert.equal(dom.basePanel.open,false);
+dom.weekPanel.open=false;dom.weekPanel.toggle();
+assert.equal(savedPanels.get("heating-planner.panel.weekPanel"),"closed");
+ctx.localStorage={getItem(){throw Error("blocked")},setItem(){throw Error("blocked")}};
+run('for(const id of ["overrideSection",','$("newBlock").onclick=');
+dom.dayPanel.toggle();
+console.log("Inklappen, laatst gekozen stand en geblokkeerde browseropslag geslaagd.");

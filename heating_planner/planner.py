@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from copy import deepcopy
+from contextlib import contextmanager
 
 LOG = logging.getLogger("heating-planner")
 DAY = 1440
@@ -293,8 +294,18 @@ class Planner:
                 result.append(ent)
         result.extend(ent for ent in zones if ent not in result)
         self.data["zone_order"]=result
-    def update_order(self,raw):
+    @contextmanager
+    def _config_change(self):
+        # A failed edit must not change the live scheduler or remove a timer.
         with self.lock:
+            previous=deepcopy(self.data),self.status.copy()
+            try:
+                yield
+            except Exception:
+                self.data,self.status=previous
+                raise
+    def update_order(self,raw):
+        with self._config_change():
             order=raw.get("order")
             if not isinstance(order,list) or any(not isinstance(ent,str) for ent in order):
                 raise ValueError("Ongeldige zonevolgorde.")
@@ -322,16 +333,18 @@ class Planner:
     def read_states(self):
         return {ent:s for ent,s in self.all_states().items() if valid_climate(s)}
     def update_settings(self,raw):
-        with self.lock:
+        with self._config_change():
             self.data["mode"]["settings"]=validate_settings(raw,self.all_states())
             self.save()
     def update_zone(self,raw):
-        with self.lock:
+        with self._config_change():
             self.current()
             states=self.read_states()
             zone=validate_zone(raw,states.get(raw.get("entity"),{}))
             entity=zone["entity"]
             before=self.data["zones"].get(entity)
+            if "expected_zone" in raw and raw["expected_zone"]!=before:
+                raise ValueError("Deze zone is intussen gewijzigd. Je wijzigingen zijn niet opgeslagen. Noteer ze en herlaad de pagina.")
             if before!=zone:
                 self.data["zones"][entity]=zone
                 self.sync_zone_order()
@@ -343,8 +356,9 @@ class Planner:
                     self.data["manual_holds"].pop(entity,None)
                     self.data["pending_resumes"].pop(entity,None)
                 self.save()
+            return deepcopy(zone)
     def delete_zone(self,entity):
-        with self.lock:
+        with self._config_change():
             for k in ("zones","applied","overrides","manual_holds","pending_resumes"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
@@ -634,7 +648,7 @@ def server(planner,demo=False):
                 raw=json.loads(self.rfile.read(size))
                 if not isinstance(raw,dict): raise ValueError("Ongeldige aanvraag.")
                 result={}
-                if self.path=="/api/zone": planner.update_zone(raw)
+                if self.path=="/api/zone": result={"zone":planner.update_zone(raw)}
                 elif self.path=="/api/delete":
                     if not isinstance(raw.get("entity"),str) or not ENTITY.fullmatch(raw["entity"]): raise ValueError("Ongeldige zone.")
                     planner.delete_zone(raw["entity"])

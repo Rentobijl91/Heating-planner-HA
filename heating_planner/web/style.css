@@ -99,3 +99,20 @@
 }
 
 .scroll-hint{display:none}@media(max-width:960px){.scroll-hint{display:inline}}
+
+.fold{padding-block:0}
+.fold>summary{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;cursor:pointer;min-height:60px;padding:12px 0;list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary>strong{font-size:18px;font-weight:650;margin-right:auto}
+.fold>summary::after{content:"";width:8px;height:8px;border:solid var(--secondary-text);border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 5px 4px 2px}
+.fold[open]>summary::after{transform:rotate(225deg);margin:4px 5px 0 2px}
+.fold[open]{padding-bottom:16px}
+.fold[open]>summary{border-bottom:1px solid var(--divider)}
+.fold>summary:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+@media(max-width:650px){
+ .fold>summary{gap:6px;min-height:52px}
+ .fold>summary>strong{font-size:16px}
+ .fold>summary .legend,.fold>summary #timerSummary{order:2;flex-basis:100%;justify-content:flex-start}
+ .fold>summary #overrideBadge{order:3}
+ .day-actions button{flex:auto}
+}

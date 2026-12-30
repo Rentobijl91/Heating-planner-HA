@@ -1,3 +1,8 @@
+# 0.3.9
+- Tijdelijk verwarmen, weekoverzicht, dagdetails en basisinstellingen zijn afzonderlijk inklapbaar. De browser onthoudt de stand als lokale opslag beschikbaar is.
+- Een tik op een dagnaam in het weekoverzicht opent de dagdetails. De basistemperatuur wordt meteen op beide tijdlijnen bijgewerkt.
+- De planner weigert een verouderde zonebewerking vanuit de nieuwe interface. Bij mislukte opslag van een configuratiewijziging blijft de vorige configuratie actief.
+
 # 0.3.8
 - Tik op een blauw tijdvak in het weekoverzicht om tijden en temperatuur direct te bewerken; tik op grijs om op die plek een nieuw tijdvak te maken.
 - Sleep een tijdvak binnen dezelfde dag of pas begin en eind aan met de handgrepen (stappen van 15 minuten, zonder overlap).
