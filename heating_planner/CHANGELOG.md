@@ -1,3 +1,8 @@
+# 0.4.0
+- Inklapbaar activiteitenlogboek met zonefilter en de laatste 200 lokale gebeurtenissen.
+- Optioneel raamcontact per zone. Na 30 seconden open volgt de minimumtemperatuur, twee minuten na sluiten hervat het actuele programma.
+- Koppel meerdere batterijsensoren per zone. De tegel toont het laagste percentage of de waarschuwing van de knop.
+
 # 0.3.9
 - Tijdelijk verwarmen, weekoverzicht, dagdetails en basisinstellingen zijn afzonderlijk inklapbaar. De browser onthoudt de stand als lokale opslag beschikbaar is.
 - Een tik op een dagnaam in het weekoverzicht opent de dagdetails. De basistemperatuur wordt meteen op beide tijdlijnen bijgewerkt.

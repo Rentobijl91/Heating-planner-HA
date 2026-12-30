@@ -52,9 +52,19 @@
 <div class="day-actions"><button id="newBlock" type="button">+ Tijdvak</button><button class="secondary" id="copyDay" type="button">Kopieer deze dag</button><button id="saveSchedule" type="button" disabled>Opslaan</button></div></details>
 <details class="settings card fold" id="basePanel"><summary><strong>Basisinstellingen</strong><span id="baseSummary" class="muted"></span></summary><div class="fields"><div class="name-field"><label>Zonenaam<input id="name" maxlength="80"></label><label class="switch auto-name"><input id="autoName" type="checkbox"><span>Naam uit Home Assistant</span></label></div><div class="temp-field"><label for="base">Basistemperatuur (°C)</label><input id="base" type="text" inputmode="decimal"></div></div><p class="muted">Deze temperatuur geldt buiten de tijdvakken.</p></details>
 
+<details class="card fold" id="sensorPanel"><summary><strong>Raam en batterijen</strong><span id="linkedCount" class="muted"></span></summary>
+<label for="windowSensor">Raamcontact</label><select id="windowSensor"></select>
+<p class="muted">Na 30 seconden open gaat de thermostaat naar de minimumtemperatuur. Een tijdelijke instelling stopt. Twee minuten na sluiten hervat het schema. Gebruik voor dit raam slechts één regeling.</p>
+<h3>Batterijen van thermostaatknoppen</h3>
+<div id="linkedBatteries"></div>
+<label for="batteryPicker">Batterijsensor toevoegen</label><select id="batteryPicker"></select>
+<p class="muted">Kies per knop een percentage of een waarschuwing voor een lege batterij. Bij meerdere knoppen zie je de laagste stand op de tegel.</p>
+</details>
 <p id="saveError" class="order-error" role="alert" hidden></p>
 <div class="bottom"><button class="danger secondary" id="remove">Zone verwijderen</button><div class="actions"><button id="cancel" class="secondary">Annuleren</button><button id="save">Opslaan</button></div></div>
 </section>
+<details id="activityPanel" class="card fold"><summary><strong>Activiteitenlogboek</strong><span class="muted" id="eventCount"></span></summary>
+<label for="logZone">Ruimte</label><select id="logZone"></select><div id="activityList"></div></details>
 </main>
 <dialog id="addDialog"><form method="dialog"><h2>Zone toevoegen</h2><label>Thermostaat<select id="entity"></select></label><p class="muted">Er wordt pas iets aangestuurd nadat je het schema activeert en opslaat.</p><div class="actions"><button value="cancel" class="secondary">Annuleren</button><button value="default" id="confirmAdd">Toevoegen</button></div></form></dialog>
 <dialog id="copyDialog"><form method="dialog"><h2>Dag kopiëren</h2><p class="muted">De tijdvakken van de gekozen doeldagen worden vervangen.</p><div class="copy-shortcuts" id="copyShortcuts"><button class="secondary" type="button" data-days="all">Alle dagen</button><button class="secondary" type="button" data-days="weekdays">Werkdagen</button><button class="secondary" type="button" data-days="weekend">Weekend</button></div><div id="destinations"></div><div class="actions"><button value="cancel" class="secondary">Annuleren</button><button value="default" id="confirmCopy">Kopiëren</button></div></form></dialog>

@@ -603,6 +603,106 @@ class Tests(unittest.TestCase):
             self.p.update_zone(stale|{"expected_zone":first})
         self.assertFalse(self.p.data["zones"])
 
+    def linked(self):
+        z=self.zone_with_profiles()
+        z.update(window="binary_sensor.raam",batteries=["sensor.knop","binary_sensor.knop"])
+        self.contact={"entity_id":z["window"],"state":"off","attributes":{"device_class":"window"}}
+        self.ha.items.extend([self.contact,
+            {"entity_id":"sensor.knop","state":"18","attributes":{"device_class":"battery","unit_of_measurement":"%"}},
+            {"entity_id":"binary_sensor.knop","state":"off","attributes":{"device_class":"battery"}}])
+        self.p.update_zone(z)
+        self.p.current=lambda:self.now(7)
+        self.p.tick()
+        return z["entity"]
+
+    def test_window_delay_restart_close_and_new_schedule(self):
+        e=self.linked()
+        self.p.override({"entity":e,"temp":23,"minutes":180})
+        self.contact["state"]="on"
+        self.p.tick(self.now(7))
+        self.p.tick(self.now(7)+dt.timedelta(seconds=29))
+        self.assertEqual(self.ha.calls[-1],(e,23))
+        self.p.tick(self.now(7)+dt.timedelta(seconds=30))
+        self.assertEqual(self.ha.calls[-1],(e,5))
+        self.assertNotIn(e,self.p.data["overrides"])
+        p=Planner(self.ha,self.path)
+        p.current=lambda:self.now(8)
+        self.assertFalse(p.snapshot()["plans"][e]["available"])
+        for request in ({"clear":True},{"temp":22,"minutes":60}):
+            with self.assertRaises(ValueError):p.override({"entity":e,**request})
+        self.contact["state"]="off"
+        p.tick(self.now(8,59))
+        p.tick(self.now(9))
+        self.assertEqual(self.ha.calls[-1],(e,5))
+        p.tick(self.now(9,1))
+        self.assertEqual(self.ha.calls[-1],(e,19))
+        self.assertFalse(p.data["windows"][e].get("paused"))
+
+    def test_window_reopening_resets_close_delay(self):
+        e=self.linked()
+        for m,value in [(1,"on"),(2,"on"),(3,"off"),(4,"on"),(5,"off"),(6,"off")]:
+            self.contact["state"]=value
+            self.p.tick(self.now(7,m))
+        self.assertEqual(self.ha.calls[-1],(e,5))
+        self.p.tick(self.now(7,7))
+        self.assertEqual(self.ha.calls[-1],(e,22))
+
+    def test_window_unavailable_does_not_leave_minimum(self):
+        e=self.linked()
+        self.contact["state"]="on"
+        self.p.tick(self.now(7,1));self.p.tick(self.now(7,2))
+        self.contact["state"]="unavailable"
+        self.p.tick(self.now(7,3))
+        self.assertEqual(self.ha.calls[-1],(e,22))
+        self.assertEqual(self.p.data["windows"][e]["reading"],"unknown")
+
+    def test_window_short_opening_no_command(self):
+        self.linked()
+        before=list(self.ha.calls)
+        self.contact["state"]="on";self.p.tick(self.now(7,1))
+        self.contact["state"]="off";self.p.tick(self.now(7,1)+dt.timedelta(seconds=20))
+        self.assertEqual(self.ha.calls,before)
+
+    def test_window_off_thermostat_is_never_switched_on(self):
+        self.linked()
+        before=list(self.ha.calls)
+        self.ha.items[0]["state"]="off"
+        self.contact["state"]="on"
+        self.p.tick(self.now(7,1));self.p.tick(self.now(7,2))
+        self.contact["state"]="off"
+        self.p.tick(self.now(7,3));self.p.tick(self.now(7,5))
+        self.assertEqual(self.ha.calls,before)
+
+    def test_battery_types_and_missing(self):
+        e=self.linked()
+        a,b=self.p.snapshot()["batteries"][e]
+        self.assertEqual((a["level"],a["low"],b["level"],b["low"]),(18,True,None,False))
+        self.ha.items[-2]["state"]="unavailable";self.ha.items[-1]["state"]="on"
+        a,b=self.p.snapshot()["batteries"][e]
+        self.assertIsNone(a["level"]);self.assertIsNone(a["low"]);self.assertTrue(b["low"])
+        z=deepcopy(self.p.data["zones"][e]);z["batteries"]=[]
+        self.p.update_zone(z)
+        self.ha.items[0]["attributes"]["battery_level"]=85
+        self.assertEqual(self.p.snapshot()["batteries"][e][0]["level"],85)
+
+    def test_invalid_sensor_rejected(self):
+        e=self.linked()
+        z=self.p.data["zones"][e]
+        for edit in ({"window":"binary_sensor.knop"},{"batteries":["binary_sensor.raam"]},{"window":e}):
+            with self.assertRaises(ValueError):self.p.update_zone(z|edit)
+
+    def test_activity_dedup_limit_and_persistence(self):
+        e=self.linked()
+        self.ha.items[0]["attributes"]["temperature"]=20.5
+        for m in range(10):self.p.tick(self.now(7,m))
+        events=self.p.snapshot()["events"]
+        self.assertEqual(sum("Afwijking" in x["message"] for x in events),1)
+        for i in range(205):self.p.event(e,str(i))
+        self.p.save()
+        stored=Planner(self.ha,self.path).data["events"]
+        self.assertEqual(len(stored),200)
+        self.assertEqual(stored[0]["message"],"204")
+
     def test_invalid_helper(self):
         with self.assertRaises(ValueError):
             self.p.update_settings(DEFAULT_SETTINGS|{"vacation_entity":"switch.test"})

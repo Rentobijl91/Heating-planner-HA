@@ -220,6 +220,62 @@ def validate_settings(raw, states):
             raise ValueError("Kies een aparte vakantiestatus of laat deze leeg.")
     return result
 
+def sensor_kind(ent,state):
+    attrs=state.get("attributes",{})
+    kind=attrs.get("device_class")
+    battery=kind=="battery" or (not kind and any(k in ent for k in ("battery","batterij")))
+    if ent.startswith("binary_sensor."):
+        if battery:return "low"
+        if kind in (None,"window","door","opening","garage_door"):return "window"
+    if ent.startswith("sensor.") and battery and attrs.get("unit_of_measurement") in ("%",None) and not ent.endswith(("_voltage","_spanning")):
+        return "percent"
+    return None
+
+def percent(value):
+    try:
+        if isinstance(value,bool):return None
+        number=float(value)
+        return round(number,1) if 0<=number<=100 else None
+    except (TypeError,ValueError):
+        return None
+
+def battery_view(zone,states):
+    result=[]
+    for ent in zone.get("batteries",[]):
+        state=states.get(ent,{})
+        kind=sensor_kind(ent,state)
+        value=state.get("state")
+        level=percent(value) if kind=="percent" else None
+        low=(level<=20 if level is not None else
+             value=="on" if kind=="low" and value in ("on","off") else None)
+        result.append({"entity":ent,"name":state.get("attributes",{}).get("friendly_name",ent),
+                       "level":level,"low":low})
+    if not result:
+        ent=zone["entity"]
+        level=percent(states.get(ent,{}).get("attributes",{}).get("battery_level"))
+        if level is not None:result.append({"entity":ent,"name":zone["name"],"level":level,"low":level<=20})
+    return result
+
+def sensor_links(raw,zone,before,states):
+    for field in ("window","batteries"):
+        old=(before or {}).get(field)
+        value=raw.get(field,old)
+        if value is None:continue
+        if field=="window":
+            if value=="":continue
+            if not isinstance(value,str) or not value.startswith("binary_sensor.") or (value!=old and
+                    (value not in states or sensor_kind(value,states[value])!="window")):
+                raise ValueError("Kies een geldige raamsensor.")
+        else:
+            if not isinstance(value,list) or len(value)>20 or any(not isinstance(e,str) for e in value):
+                raise ValueError("Kies maximaal 20 batterijsensoren.")
+            value=list(dict.fromkeys(value))
+            for e in value:
+                if e not in (old or []) and (e not in states or sensor_kind(e,states[e]) not in ("low","percent")):
+                    raise ValueError("Kies een geldige batterijsensor.")
+            if not value:continue
+        zone[field]=value
+
 class HomeAssistant:
     def __init__(self):
         self.token=os.environ.get("SUPERVISOR_TOKEN","")
@@ -273,6 +329,9 @@ class Planner:
             self.data=loaded
         self.data.setdefault("mode",{"settings":deepcopy(DEFAULT_SETTINGS),"active":"home"})
         self.data["mode"]["settings"].setdefault("manual_hold_minutes",DEFAULT_SETTINGS["manual_hold_minutes"])
+        self.data.setdefault("events",[])
+        self.data.setdefault("windows",{})
+        self.data.setdefault("deviations",{})
         self.data.setdefault("manual_holds",{})
         self.data.setdefault("pending_resumes",{})
         if not isinstance(self.data["pending_resumes"],dict):
@@ -282,6 +341,57 @@ class Planner:
         for zone in self.data["zones"].values():
             migrate_zone(zone)
         self.sync_zone_order()
+    def event(self,ent,message,now=None):
+        events=self.data["events"]
+        events.insert(0,{"time":now.timestamp() if now else time.time(),"entity":ent,
+                         "name":self.data["zones"].get(ent,{}).get("name","Alle zones"),"message":message})
+        del events[200:]
+
+    def window_tick(self,ent,z,states,now):
+        sensor=z.get("window")
+        if not sensor:return False
+        windows=self.data["windows"]
+        w=windows.setdefault(ent,{})
+        ts=now.timestamp()
+        reading=states.get(sensor,{}).get("state")
+        if reading not in ("on","off"):reading="unknown"
+        if w.get("reading")!=reading:
+            w.update(reading=reading,since=ts)
+            if reading=="unknown":self.event(ent,"Raamsensor niet beschikbaar",now)
+        elapsed=ts-w["since"]
+        if not w.get("paused") and reading=="on" and elapsed>=30:
+            w.update(paused=True,attempts=0)
+            for k in ("manual_holds","overrides","pending_resumes","applied","deviations"):
+                self.data[k].pop(ent,None)
+            self.event(ent,"Raam open · schema gepauzeerd",now)
+        if w.get("paused") and reading!="on" and (reading=="unknown" or elapsed>=120):
+            self.event(ent,("Raam dicht" if reading=="off" else "Raamsensor onbekend")+" · schema hervat",now)
+            w.clear()
+            w.update(reading=reading,since=ts)
+            self.data["applied"].pop(ent,None)
+        return bool(w.get("paused"))
+
+    def pause_heat(self,ent,state,now):
+        w=self.data["windows"][ent]
+        self.status[ent]="Raam open · pauze" if w["reading"]=="on" else "Raam dicht · wachttijd"
+        if not state or state["state"] not in ("heat","auto"):return
+        target=limits(state)[0]
+        if self._resume_matches(state,target):
+            w["confirmed"]=True
+            w.pop("warned",None)
+            return
+        if w.get("confirmed") or w["attempts"]>=3:
+            if not w.get("warned"):
+                self.event(ent,"Raampauze · lage temperatuur niet bevestigd",now)
+                w["warned"]=True
+            self.status[ent]="Raampauze · controleer thermostaat"
+            return
+        if now.timestamp()<w.get("retry_at",0):return
+        w.update(attempts=w["attempts"]+1,retry_at=now.timestamp()+15)
+        self.event(ent,f"Raampauze · {target:g} °C aangevraagd",now)
+        self.save()
+        self.ha.set_temp(ent,target)
+
     def sync_zone_order(self):
         # Display order is separate from the scheduler, so reordering never changes setpoints.
         zones=self.data["zones"]
@@ -339,14 +449,18 @@ class Planner:
     def update_zone(self,raw):
         with self._config_change():
             self.current()
-            states=self.read_states()
+            states=self.all_states()
             zone=validate_zone(raw,states.get(raw.get("entity"),{}))
             entity=zone["entity"]
             before=self.data["zones"].get(entity)
+            sensor_links(raw,zone,before,states)
             if "expected_zone" in raw and raw["expected_zone"]!=before:
                 raise ValueError("Deze zone is intussen gewijzigd. Je wijzigingen zijn niet opgeslagen. Noteer ze en herlaad de pagina.")
             if before!=zone:
+                if before and (before.get("window")!=zone.get("window") or not zone["enabled"]):
+                    self.data["windows"].pop(entity,None)
                 self.data["zones"][entity]=zone
+                self.event(entity,"Zone opgeslagen" if zone["enabled"] else "Zone opgeslagen · schema uit")
                 self.sync_zone_order()
                 # A changed plan is explicit consent to resync. Name-only edit is not.
                 active=self.data["mode"]["active"]
@@ -359,12 +473,13 @@ class Planner:
             return deepcopy(zone)
     def delete_zone(self,entity):
         with self._config_change():
-            for k in ("zones","applied","overrides","manual_holds","pending_resumes"):
+            for k in ("zones","applied","overrides","manual_holds","pending_resumes","windows","deviations"):
                 self.data[k].pop(entity,None)
             self.status.pop(entity,None)
             self.sync_zone_order()
             self.save()
     def _confirm_resume(self,ent,key):
+        self.event(ent,"Tijdelijke instelling bevestigd" if key.startswith("override:") else "Schema hervat · bevestigd")
         self.data["applied"][ent]=key
         self.data["pending_resumes"].pop(ent,None)
         self.status[ent]="Tijdelijk actief" if key.startswith("override:") else "Schema actief"
@@ -395,11 +510,13 @@ class Planner:
             return False
         if pending["attempts"]>=RESUME_MAX_ATTEMPTS:
             pending["failed"]=True
+            self.event(ent,action+" niet bevestigd",now)
             self.status[ent]=action+" niet bevestigd"
             LOG.warning("%s %s: setpoint %s °C niet bevestigd",action,ent,target)
             return True
         pending["attempts"]+=1
         pending["retry_at"]=now.timestamp()+RESUME_RETRY_SECONDS
+        self.event(ent,f"{action} · {target:g} °C aangevraagd",now)
         # Persist the attempt before sending so a restart never loses the retry limit.
         self.save()
         try:
@@ -418,6 +535,8 @@ class Planner:
             z=self.data["zones"].get(ent)
             if not z or not z["enabled"]:
                 raise ValueError("Activeer eerst het weekprogramma.")
+            if self.data["windows"].get(ent,{}).get("paused"):
+                raise ValueError("Wacht tot de raampauze voorbij is.")
             now=self.current()
             all_states=self.all_states()
             state=all_states.get(ent)
@@ -442,6 +561,8 @@ class Planner:
                 raise ValueError("Activeer eerst het weekprogramma.")
             if raw.get("clear") is True:
                 return self.resume_zone(ent)
+            if self.data["windows"].get(ent,{}).get("paused"):
+                raise ValueError("Wacht tot de raampauze voorbij is.")
             now=self.current()
             all_states=self.all_states()
             state=all_states.get(ent)
@@ -471,8 +592,11 @@ class Planner:
             states={e:s for e,s in all_states.items() if valid_climate(s)}
             mode,warning=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
             changed=False
+            previous_event=self.data["events"][:1]
+            old_windows=deepcopy(self.data["windows"])
             if mode!=self.data["mode"]["active"]:
                 self.data["mode"]["active"]=mode
+                self.event(None,"Programma · "+{"home":"Thuis","away":"Afwezig","vacation":"Vakantie"}[mode],now)
                 # A switch of program is an explicit new schedule boundary.
                 # A temporary request already made for this newly resolved mode survives:
                 # the helper may have switched just before the scheduler noticed it.
@@ -489,6 +613,9 @@ class Planner:
                     self.status[ent]="Gepauzeerd"
                     continue
                 try:
+                    if self.window_tick(ent,z,all_states,now):
+                        self.pause_heat(ent,states.get(ent),now)
+                        continue
                     key,target,next_boundary=segment(z,now,mode)
                     override=self.data["overrides"].get(ent)
                     if override:
@@ -496,6 +623,7 @@ class Planner:
                             key,target=f'override:{override["until"]}',override["temp"]
                         else:
                             self.data["overrides"].pop(ent,None)
+                            self.event(ent,"Tijdelijke instelling afgelopen",now)
                             override=None
                             changed=True
                     elif (self.data["applied"].get(ent)!=key
@@ -521,6 +649,12 @@ class Planner:
                         self.data["pending_resumes"].pop(ent,None)
                         changed=True
                     actual=s["attributes"]["temperature"]
+                    deviations=self.data["deviations"]
+                    if self.data["applied"].get(ent)==key and abs(actual-target)>1e-5:
+                        if deviations.get(ent)!=actual:
+                            deviations[ent]=actual
+                            self.event(ent,f"Afwijking gedetecteerd · {actual:g} °C",now)
+                    elif deviations.pop(ent,None) is not None:changed=True
                     holds=self.data["manual_holds"]
                     hold=holds.get(ent)
                     if self.data["applied"].get(ent)==key:
@@ -548,14 +682,17 @@ class Planner:
                         changed=True
                     if abs(s["attributes"]["temperature"]-target)>1e-5:
                         self.ha.set_temp(ent,target)
+                        self.event(ent,f"Schema · {target:g} °C aangevraagd",now)
                         LOG.info("Setpoint %s: %s °C",ent,target)
                     self.data["applied"][ent]=key
                     changed=True
                     self.status[ent]="Tijdelijk actief" if override else "Schema actief"
                 except Exception as e:
+                    if not self.status.get(ent,"").startswith("Setpoint niet toegepast"):
+                        self.event(ent,"Instellen mislukt · controleer thermostaat",now)
                     self.status[ent]="Setpoint niet toegepast; volgende poging automatisch."
                     LOG.warning("%s: %s",ent,type(e).__name__)
-            if changed:
+            if changed or previous_event!=self.data["events"][:1] or old_windows!=self.data["windows"]:
                 self.save()
     def snapshot(self):
         with self.lock:
@@ -588,7 +725,14 @@ class Planner:
                                self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent),self.data["pending_resumes"].get(ent))
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
-            return {"time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
+            sensors=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),"kind":kind}
+                     for ent,s in sorted(all_states.items()) if (kind:=sensor_kind(ent,s))]
+            batteries={e:battery_view(z,all_states) for e,z in self.data["zones"].items()}
+            windows=deepcopy(self.data["windows"])
+            for e,w in windows.items():
+                if e in plans and w.get("paused"):plans[e]["available"]=False
+            return {"events":deepcopy(self.data["events"]),"windows":windows,"sensors":sensors,"batteries":batteries,
+                "time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
                 "entities":entities,"zones":[deepcopy(self.data["zones"][ent]) for ent in self.data["zone_order"]],"overrides":deepcopy(self.data["overrides"]),
                 "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
 

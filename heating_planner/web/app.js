@@ -96,7 +96,7 @@ async function refresh(){
   $("clock").textContent=state.time?new Date(state.time).toLocaleString("nl-NL",{timeZone:state.timezone,weekday:"long",hour:"2-digit",minute:"2-digit"})+" · "+state.timezone:"Geen verbinding";
   if(state.error)notify(state.error,true);else if(state.demo&&!$("banner").textContent)notify("Demomodus · er worden geen echte apparaten aangestuurd.");
   else if($("banner").dataset.connectionError==="true"){$("banner").hidden=true;$("banner").dataset.connectionError=""}
-  renderMode();renderZones();if(!draft&&state.zones.length){setDraft(state.zones[0])}else if(draft){renderStatus();renderProfileTabs();if(!$("blockDialog").open&&!activeDrag&&!$("week").contains(document.activeElement))renderWeek();if(!activeDrag)updateCurrentMarkers()}
+  renderMode();renderZones();renderActivity();if(draft)refreshReadings();if(!draft&&state.zones.length){setDraft(state.zones[0])}else if(draft){renderStatus();renderProfileTabs();if(!$("blockDialog").open&&!activeDrag&&!$("week").contains(document.activeElement))renderWeek();if(!activeDrag)updateCurrentMarkers()}
  }catch(e){
   if(loading){$("loading").hidden=false;$("loadingText").textContent="Verbinding duurt langer dan verwacht. We proberen het automatisch opnieuw.";$("retry").hidden=false}
   else {notify("Verbinding tijdelijk onderbroken. Opnieuw proberen…",true);$("banner").dataset.connectionError="true"}
@@ -134,8 +134,96 @@ function renderProfileTabs(){
  }
  $("profileHint").textContent=selectedProfile===active?"Actief programma":"Je bewerkt "+profileNames[selectedProfile];
 }
-function renderZones(){$("zones").replaceChildren();$("empty").hidden=!!draft||state.zones.length>0;$("reorder").disabled=state.zones.length<2;
- for(const z of state.zones){const ent=entityFor(z.entity),b=node("button",null,"zone"+(draft?.entity===z.entity?" selected":""));b.type="button";b.append(node("strong",zoneLabel(draft?.entity===z.entity?draft:z)),node("span",displayTemp(ent?.current),"temp"),node("span",(z.enabled?"Schema actief":"Gepauzeerd")+" · setpoint "+displayTemp(ent?.target),"muted"));b.onclick=()=>{if(canLeave())setDraft(z)};$("zones").append(b)}}
+function batteryLabel(items){
+ if(!items?.length)return "";
+ const levels=items.map(x=>x.level).filter(Number.isFinite);
+ const lowest=levels.length?Math.min(...levels):null;
+ const unknown=items.some(x=>x.low==null);
+ let label=items.some(x=>x.low&&x.level==null)?"Laag":lowest!==null?lowest.toLocaleString("nl-NL")+" %":unknown?"Onbekend":"OK";
+ if(unknown&&label!=="Onbekend")label+=" · ?";
+ return label;
+}
+function windowLabel(w){
+ if(!w)return "";
+ if(w.reading==="unknown")return "Raamsensor onbekend";
+ if(w.paused)return w.reading==="off"?"Raam dicht · wachttijd":"Raam open · pauze";
+ return w.reading==="on"?"Raam open":"";
+}
+function sensorSummary(){
+ const n=draft.batteries?.length||0;
+ $("linkedCount").textContent=[draft.window?"Raam":"",n?n+(n===1?" batterij":" batterijen"):""].filter(Boolean).join(" · ")||"Niet gekoppeld";
+}
+function refreshReadings(){
+ const readings=state.batteries?.[draft.entity]||[];
+ for(const label of $("linkedBatteries").querySelectorAll("[data-sensor]")){
+  const item=readings.find(x=>x.entity===label.dataset.sensor);
+  label.textContent=item?batteryLabel([item]):"—";
+ }
+}
+function renderLinks(){
+ const sensors=state.sensors||[],list=$("linkedBatteries");
+ list.replaceChildren();sensorSummary();
+ const option=s=>[s.entity,s.name+" · "+s.entity];
+ const windows=sensors.filter(s=>s.kind==="window").map(option);
+ if(draft.window&&!windows.some(([id])=>id===draft.window))windows.push([draft.window,draft.window+" (onbekend)"]);
+ selectOptions($("windowSensor"),[["","Geen raamdetectie"],...windows],draft.window||"");
+ const ids=draft.batteries||[];
+ const choices=sensors.filter(s=>s.kind!=="window"&&!ids.includes(s.entity)).map(option);
+ selectOptions($("batteryPicker"),[["",choices.length?"Kies een batterijsensor":"Geen andere batterijsensoren gevonden"],...choices],"");
+ $("batteryPicker").disabled=!choices.length||ids.length>=20;
+ const readings=state.batteries?.[draft.entity]||[];
+ for(const id of ids){
+  const item=readings.find(x=>x.entity===id),name=sensors.find(x=>x.entity===id)?.name||id;
+  const row=node("div",null,"sensor-row"),info=node("div"),del=node("button","×","secondary");
+  const level=node("span",item?batteryLabel([item]):"—");level.dataset.sensor=id;
+  info.append(node("strong",name+" · "),level,node("small",id,"muted"));
+  del.type="button";del.setAttribute("aria-label",name+" ontkoppelen");
+  del.onclick=()=>{draft.batteries=ids.filter(x=>x!==id);mark();renderLinks()};
+  row.append(info,del);list.append(row);
+ }
+}
+$("windowSensor").onchange=()=>{draft.window=$("windowSensor").value;mark();sensorSummary()};
+$("batteryPicker").onchange=()=>{
+ const id=$("batteryPicker").value;if(!id)return;
+ draft.batteries=[...new Set([...(draft.batteries||[]),id])];mark();renderLinks();
+};
+function renderActivity(){
+ const filter=$("logZone"),list=$("activityList"),events=state.events||[],value=filter.value;
+ const names=new Map(state.zones.map(z=>[z.entity,zoneLabel(z)]));
+ for(const event of events)if(event.entity&&!names.has(event.entity))names.set(event.entity,event.name);
+ const choices=[["","Alle ruimtes"],...names];
+ if(filter.dataset.options!==JSON.stringify(choices)){
+  selectOptions(filter,choices,value);filter.dataset.options=JSON.stringify(choices);
+ }
+ const rows=events.filter(e=>!filter.value||!e.entity||e.entity===filter.value);
+ $("eventCount").textContent=rows.length+" / 200";
+ const scroll=list.scrollTop;list.replaceChildren();
+ if(!rows.length)list.append(node("p","Nog geen activiteiten.","muted"));
+ for(const e of rows){
+  const row=node("div",null,"event-row"),body=node("div");
+  const date=new Date(e.time*1000).toLocaleString("nl-NL",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",timeZone:state.timezone||undefined});
+  body.append(node("strong",names.get(e.entity)||e.name),node("div",e.message.replace(/(\d)\.(\d+)(?= °C)/,"$1,$2")));
+  row.append(node("time",date,"muted"),body);list.append(row);
+ }
+ list.scrollTop=scroll;
+}
+$("logZone").onchange=()=>{$("activityList").scrollTop=0;renderActivity()};
+function renderZones(){
+ $("zones").replaceChildren();$("empty").hidden=!!draft||state.zones.length>0;$("reorder").disabled=state.zones.length<2;
+ for(const z of state.zones){
+  const ent=entityFor(z.entity),b=node("button",null,"zone"+(draft?.entity===z.entity?" selected":""));
+  const items=state.batteries?.[z.entity]||[],windowState=state.windows?.[z.entity]?.warned?"Raampauze · controleer thermostaat":windowLabel(state.windows?.[z.entity]);
+  const top=node("span",null,"zone-head");top.append(node("strong",zoneLabel(draft?.entity===z.entity?draft:z)));
+  if(items.length){
+   const battery=node("span",batteryLabel(items),"battery"+(items.some(x=>x.low)?" low":""));
+   battery.title=items.map(x=>x.name+" · "+batteryLabel([x])).join("\n");
+   battery.setAttribute("aria-label","Batterij "+battery.textContent);top.append(battery);
+  }
+  b.type="button";b.append(top,node("span",displayTemp(ent?.current),"temp"),
+    node("span",(windowState||(!z.enabled?"Gepauzeerd":!ent?"Niet beschikbaar":"Schema actief"))+" · setpoint "+displayTemp(ent?.target),"muted"));
+  b.onclick=()=>{if(canLeave())setDraft(z)};$("zones").append(b);
+ }
+}
 function moveOrderItem(order,from,to){
  if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<0||from>=order.length||to>=order.length||from===to)return [...order];
  const next=[...order];next.splice(to,0,next.splice(from,1)[0]);return next;
@@ -265,13 +353,14 @@ function compactTimer(plan){
 function renderStatus(){if(!draft)return;renderName();const e=entityFor(draft.entity);$("zoneInfo").title=draft.entity;$("zoneInfo").textContent=e?displayTemp(e.current)+" gemeten"+(state.status?.[draft.entity]?" · "+state.status[draft.entity]:""):"Thermostaat niet beschikbaar";
  const plan=state.plans?.[draft.entity],saved=state.zones.find(z=>z.entity===draft.entity);
  $("overrideSection").hidden=!saved?.enabled;$("scheduleTarget").textContent=displayTemp(plan?.scheduled);$("scheduleTarget").previousElementSibling.textContent="Volgens schema · "+(profileNames[plan?.profile]||profileNames[state.mode?.active]||"Thuis");$("actualTarget").textContent=displayTemp(e?.target);
- $("timerSummary").textContent=compactTimer(plan);
+ const paused=state.windows?.[draft.entity]?.paused;
+ $("timerSummary").textContent=paused?windowLabel(state.windows[draft.entity]):compactTimer(plan);
  const chip=$("overrideBadge"),resumeState=plan?.resume_state,tempState=plan?.temporary_state;
  const unconfirmed=tempState==="failed"||resumeState==="failed"||(!plan?.override_until&&scheduleMismatch(plan)&&!plan?.deviating&&resumeState!=="pending");
  chip.hidden=!tempState&&!resumeState&&!plan?.deviating&&!plan?.override_until&&!unconfirmed;
  chip.textContent=resumeState==="pending"?"Hervatten bezig":resumeState==="failed"||tempState==="failed"?"Niet bevestigd":tempState==="pending"?"Tijdelijk instellen…":plan?.deviating?"Afwijking gedetecteerd":unconfirmed?"Nog niet toegepast":"Tijdelijk actief";
  chip.className="status-chip"+(plan?.deviating||unconfirmed?" warning":"");
- $("overrideInfo").textContent=overrideExplanation(plan);
+ $("overrideInfo").textContent=paused?"De raampauze is actief. Het programma hervat twee minuten nadat het raam gesloten is.":overrideExplanation(plan);
  bounds($("overrideTemp"),e);
  if(!document.activeElement?.matches("#overrideTemp")&&!$("overrideTemp").dataset.edited)setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));
  $("override").disabled=!plan?.available;$("resume").disabled=!canResume(plan);
@@ -487,7 +576,7 @@ function saveBlockEdit(){
  if(block)Object.assign(block,next);else blocks.push(next);
  profile().days[day]=sortedBlocks(blocks);mark();$("blockDialog").close();renderWeek();renderDay();
 }
-function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);syncSaveButtons();$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
+function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderLinks();renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);syncSaveButtons();$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
 function openAdd(){if(!canLeave())return;const choices=state.entities.filter(e=>!state.zones.some(z=>z.entity===e.entity));if(!choices.length){notify("Geen ongebruikte verwarmingszones beschikbaar.",true);return}$("entity").replaceChildren();choices.forEach(e=>{const o=node("option",cleanFriendlyName(e.name,e.entity)+" · "+e.entity);o.value=e.entity;$("entity").append(o)});$("addDialog").showModal()}
 $("add").onclick=openAdd;$("emptyAdd").onclick=openAdd;
 $("addDialog").addEventListener("close",()=>{if($("addDialog").returnValue==="default"){const e=entityFor($("entity").value);if(e){setDraft(makeDraft(e));mark()}}});
@@ -531,6 +620,7 @@ $("save").onclick=()=>mutate(async()=>{
  validDraft();
  const editing=draft,payload=clone(editing);
  if(payload.enabled&&!payload.expected_zone?.enabled&&!confirm("Het schema kan vanaf nu direct de gewenste temperatuur aanpassen. Activeren?"))return;
+ if(state.windows?.[payload.entity]?.paused&&!payload.enabled&&!confirm("Bij pauzeren blijft de lage raamtemperatuur ingesteld. Wil je het schema uitschakelen?"))return;
  const result=await request("zone",payload);
  const saved=result.zone;
  if(!saved)throw Error("Geen zone teruggekregen. Herlaad de pagina om de opgeslagen versie te controleren.");
@@ -542,10 +632,10 @@ $("save").onclick=()=>mutate(async()=>{
   else{dirty=false;draft=prepareDraft(saved);render()}
   notify(changed?"Schema opgeslagen. Er staan nog nieuwere wijzigingen klaar.":"Weekprogramma’s opgeslagen.");
  }
- await refresh();
+ await refresh();if(editing!==draft&&draft?.entity===saved.entity&&!dirty)renderLinks();
 });
 $("cancel").onclick=()=>{if(canLeave()){const z=state.zones.find(z=>z.entity===draft.entity)||state.zones[0];draft=z?prepareDraft(z):null;dirty=false;render()}};
-$("remove").onclick=()=>mutate(async()=>{if(!confirm("Zone verwijderen? De huidige thermostaatinstelling blijft staan."))return;await request("delete",{entity:draft.entity});draft=null;dirty=false;state=await request("state");if(state.zones.length){draft=prepareDraft(state.zones[0]);selectedProfile=state.mode?.active||"home"}render();notify("Zone verwijderd.")});
+$("remove").onclick=()=>mutate(async()=>{if(!confirm(state.windows?.[draft.entity]?.paused?"Zone verwijderen? De lage raamtemperatuur blijft ingesteld.":"Zone verwijderen? De huidige thermostaatinstelling blijft staan."))return;await request("delete",{entity:draft.entity});draft=null;dirty=false;state=await request("state");if(state.zones.length){draft=prepareDraft(state.zones[0]);selectedProfile=state.mode?.active||"home"}render();notify("Zone verwijderd.")});
 setupTemperatureInput($("overrideTemp"),"Tijdelijke temperatuur",()=>{$("overrideTemp").dataset.edited="true"});
 $("duration").oninput=renderDuration;
 for(const b of $("quickDurations").querySelectorAll("button"))b.onclick=()=>{$("duration").value=b.dataset.minutes;renderDuration()};

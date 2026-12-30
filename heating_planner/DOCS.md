@@ -77,3 +77,16 @@ Open **Actief verwarmingsprogramma** en stel **Standaardduur zonder tijdvak** in
 ## Schema hervatten
 
 **Schema hervatten** beëindigt de tijdelijke afwijking voor uitsluitend de geselecteerde zone en vraagt het actuele geplande setpoint meteen aan. De planner controleert de terugmelding van Home Assistant. Zolang de gevraagde instelling nog niet is bevestigd, toont de app de werkelijke setpointwaarde en de voortgang. Er worden maximaal drie pogingen gedaan; daarna is zichtbaar dat de instelling niet bevestigd is. Je kunt dan opnieuw hervatten of de thermostaat en eventuele concurrerende automatiseringen controleren. Een nieuwe echte tijdgrens of een programmakeuze vervangt een verouderd hervatverzoek. De HVAC-modus blijft onaangetast.
+
+## Raam en batterijen
+
+Open de zone en klap **Raam en batterijen** uit. Koppelingen gelden voor de drie programma’s van die zone. Kies de sensoren en druk op **Opslaan**. Zonder gekoppeld raamcontact blijft het bestaande verwarmingsgedrag gelijk.
+
+- Kies alleen een contact waarbij Home Assistant ‘on’ voor open en ‘off’ voor dicht meldt. De planner kijkt ongeveer elke 15 seconden. Na 30 seconden vanaf de eerste waarneming van een open raam vervallen tijdelijke instellingen en vraagt de planner de laagste toegestane temperatuur (minimaal 5 °C) aan. De HVAC-modus blijft gelijk. De planner probeert maximaal drie keer en meldt een afwijking als de lage stand niet wordt bevestigd. De thermostaat kan dus nog verwarmen bij lage temperaturen.
+- Na twee minuten onafgebroken dicht hervat het dan geldende programma. Een nieuwe opening onderbreekt die wachttijd. Als de raamsensor ontbreekt of onbekend is, stopt een actieve raampauze en wordt het schema weer gevolgd. Tijdelijk instellen en hervatten zijn tijdens de pauze geblokkeerd.
+- Gebruik één raamregeling per zone. Controleer bestaande automatiseringen en laat beveiligingen intact. Bij pauzeren of verwijderen van de zone blijft de laatst ingestelde temperatuur staan. Controleer die zelf. Een uitgeschakelde thermostaat wordt niet ingeschakeld.
+- Kies per thermostaatknop een batterijpercentage of binaire batterijwaarschuwing. Bij meerdere knoppen toont de tegel de laagste waarde, met voorrang voor een actieve binaire waarschuwing. Tot en met 20% is de indicatie rood. Een vraagteken betekent dat minstens één waarde ontbreekt. Zonder koppeling wordt het attribuut battery_level gebruikt als de thermostaat dit aanbiedt. Zonder informatie blijft de indicatie weg. Er worden geen percentages geschat.
+
+## Activiteitenlogboek
+
+De laatste 200 meldingen blijven lokaal bewaard bij de planning. Filter op ruimte om ook algemene programmawissels te zien. Een aanvraag is geen bevestiging van het fysieke apparaat. Een waargenomen afwijking kan van een gebruiker, integratie of automatisering komen. Het logboek kent die bron niet. Het is geen volledige meetgeschiedenis.

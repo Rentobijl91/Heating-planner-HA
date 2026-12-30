@@ -116,3 +116,16 @@
  .fold>summary #overrideBadge{order:3}
  .day-actions button{flex:auto}
 }
+.zone-head,.sensor-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.battery{display:inline-flex;align-items:center;gap:7px;color:var(--secondary-text);font-size:12px;white-space:nowrap}
+.battery::before{content:"";width:15px;height:8px;border:1.5px solid currentColor;border-radius:3px;box-shadow:5px 0 0 -3px currentColor}
+.battery.low{color:var(--danger);font-weight:750}
+#sensorPanel label,#activityPanel label{margin:14px 0 6px}
+#sensorPanel h3{margin:18px 0 4px;font-size:15px}
+.sensor-row,.event-row{padding:10px 0;border-bottom:1px solid var(--divider);font-size:14px}
+.sensor-row div{flex:1;min-width:0;overflow-wrap:anywhere}
+.sensor-row small{display:block;margin-top:3px}
+#activityList{max-height:380px;overflow:auto;margin-top:10px}
+.event-row{display:grid;grid-template-columns:100px 1fr;gap:12px;line-height:1.45;overflow-wrap:anywhere}
+#sensorPanel select,#activityPanel select{max-width:100%;text-overflow:ellipsis}
+#activityPanel{margin-top:16px}
