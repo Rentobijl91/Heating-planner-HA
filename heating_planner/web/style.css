@@ -144,3 +144,9 @@
 .sensor-choice[aria-current],.sensor-choice:active{border-color:var(--primary);background:#03a9f414}
 
 .preheat-settings{border-top:1px solid var(--divider);padding-top:16px;margin-top:16px}
+.trip{border-block:1px solid var(--divider);padding:16px 0;margin:16px 0}
+.trip .switch{margin:12px 0;justify-content:flex-start}
+.trip input[type=datetime-local]{min-width:0;max-width:100%}
+.trip .fields>*{min-width:0}
+#tripSummary{padding-bottom:10px;color:var(--primary-text)}
+#dashYaml{width:100%;margin:12px 0;padding:10px;font:14px monospace;background:var(--background);color:var(--primary-text);border:1px solid var(--divider);border-radius:8px}

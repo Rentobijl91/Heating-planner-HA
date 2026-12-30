@@ -111,12 +111,34 @@ function updateMappings(preferredAway,preferredVac){
  selectOptions($("awayValue"),options.map(x=>[x,x]),preferredAway||options.find(x=>x.toLowerCase()==="afwezig")||options.find(x=>x.toLowerCase()==="away")||"");
  selectOptions($("vacationValue"),[["","Geen aparte status"],...options.map(x=>[x,x])],preferredVac||"");
 }
+let originalTrip=null;
 function renderMode(){
  const m=state.mode;if(!m)return;
  $("activeMode").textContent=profileNames[m.active]||"Thuis";
  $("modeSource").textContent=m.settings.status_entity||m.settings.vacation_entity?"Automatisch / helpers":"Handmatig";
  $("modeWarning").hidden=!m.warning;$("modeWarning").textContent=m.warning||"";
+ const trip=m.trip,ts=Date.parse(state.time)/1000;
+ const upcoming=trip&&ts<trip.arrival+7200;
+ $("tripSummary").hidden=!upcoming;
+ $("tripSummary").textContent=upcoming?(ts<trip.departure?"Vertrek "+formatDeadline(new Date(trip.departure*1000)):ts<trip.arrival?"Terugkomst "+formatDeadline(new Date(trip.arrival*1000)):"Thuis tot "+formatDeadline(new Date((trip.arrival+7200)*1000))):"";
+ if(upcoming&&ts>=trip.departure)$("modeSource").textContent="Vakantieplanning";
+ else if(state.helpers.some(h=>h.entity===m.settings.home_timer&&h.state==="active"))$("modeSource").textContent="Tijdelijk thuis";
  if(modeDirty)return;
+ originalTrip=m.settings.trip||null;
+ $("dashboardOn").checked=!!m.settings.dashboard;
+ selectOptions($("homeTimer"),helperOptions("timer",m.settings.home_timer),m.settings.home_timer);
+ renderDashboard();
+ const linked=m.settings.return_entity;
+ const options=helperOptions("input_datetime",linked);
+ options[0][1]="Datum en tijd in de planner";
+ selectOptions($("returnHelper"),options,linked||"");
+ $("tripOn").checked=!!(linked||upcoming);
+ $("tripFields").hidden=!$("tripOn").checked;
+ $("tripStart").value=m.settings.trip?.start||"";
+ $("tripEnd").value=m.settings.trip?.end||"";
+ $("tripHours").value=String(m.settings.return_hours??m.settings.trip?.hours??6);
+ showReturnFields();
+ $("tripHint").textContent="Lokale tijd · "+(state.timezone||"Home Assistant");
  $("manualMode").value=m.settings.manual;
  $("manualHoldMinutes").value=m.settings.manual_hold_minutes??60;renderManualHoldDuration();
  selectOptions($("statusHelper"),helperOptions("input_select",m.settings.status_entity),m.settings.status_entity);
@@ -399,6 +421,7 @@ function overrideExplanation(plan){
   return "Afwijking gedetecteerd. De planner start binnen ongeveer 15 seconden de standaardduur van "+formatDuration(state.mode?.settings?.manual_hold_minutes??60)+".";
  }
  if(scheduleMismatch(plan))return "Home Assistant meldt nog "+displayTemp(plan.actual)+" in plaats van "+displayTemp(plan.scheduled)+". Kies Schema hervatten om de geplande temperatuur direct opnieuw te sturen.";
+ if(plan.returning)return "Voorverwarmen voor thuiskomst "+formatDeadline(new Date(plan.next_boundary))+" · "+displayTemp(plan.scheduled)+".";
  if(plan.preheating)return "Slim voorverwarmen voor het tijdvak van "+formatDeadline(new Date(plan.next_boundary))+" · "+displayTemp(plan.scheduled)+".";
  if(plan.next_boundary)return "Volgend tijdvak: "+formatDeadline(new Date(plan.next_boundary))+".";
  return "Geen tijdvakken ingesteld. De basistemperatuur geldt de hele week.";
@@ -737,12 +760,51 @@ $("resume").onclick=()=>mutate(async()=>{
 $("theme").onclick=()=>{const root=document.documentElement;const dark=root.dataset.theme?root.dataset.theme==="dark":matchMedia("(prefers-color-scheme: dark)").matches;root.dataset.theme=dark?"light":"dark"};
 window.addEventListener("beforeunload",e=>{if(dirty||modeDirty){e.preventDefault();e.returnValue=""}});
 $("retry").onclick=refresh;
+function dashboardYaml(zones,timer){
+ const entities=["sensor.heating_planner_actief_programma"];
+ if(timer)entities.push(timer);
+ for(const zone of zones){
+  const prefix="sensor.heating_planner_"+zone.entity.split(".")[1]+"_";
+  entities.push(prefix+"geplande_temperatuur",prefix+"volgende_wijziging");
+ }
+ return ["type: entities","title: Verwarmingsplanner","show_header_toggle: false","entities:",...entities.map(e=>"  - "+e)].join("\n");
+}
+function renderDashboard(){
+ $("dashFields").hidden=!$("dashboardOn").checked;
+ $("dashYaml").value=dashboardYaml(state.zones,$("homeTimer").value);
+}
+$("copyDash").onclick=async()=>{
+ const field=$("dashYaml");
+ try{await navigator.clipboard.writeText(field.value);notify("Dashboardkaart gekopieerd.")}
+ catch{field.focus();field.select();notify("De YAML is geselecteerd. Kies Kopieer.")}
+};
+for(const id of ["homeTimer","dashboardOn"])$(id).onchange=()=>{modeDirty=true;renderDashboard()};
+function showReturnFields(){
+ $("localDates").hidden=!!$("returnHelper").value;
+ $("returnTip").hidden=!$("returnHelper").value;
+}
+$("returnHelper").onchange=()=>{modeDirty=true;showReturnFields()};
+$("tripOn").onchange=()=>{modeDirty=true;$("tripFields").hidden=!$("tripOn").checked};
+for(const id of ["tripStart","tripEnd","tripHours"])$(id).oninput=()=>{modeDirty=true};
 $("statusHelper").onchange=()=>{modeDirty=true;updateMappings("","")};
 $("manualHoldMinutes").oninput=()=>{modeDirty=true;renderManualHoldDuration()};
 for(const id of ["manualMode","awayValue","vacationValue","vacationHelper"])$(id).onchange=()=>{modeDirty=true};
 $("saveMode").onclick=()=>mutate(async()=>{
  if(dirty)throw Error("Sla de wijzigingen aan de zone eerst op.");
  const settings={manual:$("manualMode").value,status_entity:$("statusHelper").value,away_value:$("awayValue").value||"Afwezig",vacation_value:$("vacationValue").value,vacation_entity:$("vacationHelper").value,manual_hold_minutes:Number($("manualHoldMinutes").value)};
+ settings.dashboard=$("dashboardOn").checked;
+ settings.home_timer=$("homeTimer").value;
+ settings.expected_trip=originalTrip;
+ settings.trip=null;
+ if($("tripOn").checked&&$("returnHelper").value){
+  settings.return_entity=$("returnHelper").value;
+  settings.return_hours=Number($("tripHours").value);
+ }else if($("tripOn").checked){
+  const start=$("tripStart").value,end=$("tripEnd").value,hours=Number($("tripHours").value);
+  if(!start||!end||start>=end)throw Error("Kies een vertrek en een latere terugkomst.");
+  const old=state.mode.settings.trip;
+  settings.trip=old&&old.start===start&&old.end===end&&old.hours===hours?old:{start,end,hours};
+ }
  if(!confirm("Deze instelling geldt voor alle actieve zones. Doorgaan?"))return;
  await request("settings",settings);modeDirty=false;await refresh();notify("Programma-instellingen opgeslagen. Binnen ongeveer 15 seconden schakelt de planner indien nodig om.")
 });

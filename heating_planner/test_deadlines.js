@@ -54,3 +54,6 @@ const warming={available:true,preheating:true,scheduled:22,actual:22,next_bounda
 assert.match(ctx.overrideExplanation(warming),/voorverwarmen.*18:00.*22/);
 assert.equal(ctx.canResume(warming),false);
 assert.match(ctx.overrideExplanation({...warming,deviating:true,actual:18}),/Afwijking/);
+vm.runInContext(source.slice(source.indexOf("function dashboardYaml("),source.indexOf("function renderDashboard(")),ctx);
+assert.match(ctx.dashboardYaml([{entity:"climate.badkamer_lokaal"}],"timer.thuis"),/timer.thuis\n  - sensor.heating_planner_badkamer_lokaal_geplande_temperatuur/);
+assert.match(ctx.overrideExplanation({...warming,returning:true}),/thuiskomst.*18:00/);

@@ -1,3 +1,9 @@
+# 0.6.0
+- Gebruik een datum- en tijdhelper op je dashboard voor de verwachte terugkomst zolang de vakantie-schakelaar aan staat.
+- Plan vertrek en terugkomst in de tijdzone van Home Assistant. Elke actieve zone kan vooraf opwarmen.
+- Optionele Home Assistant-timer voor Tijdelijk thuis.
+- Optionele dashboardsensoren en een kopieerbare kaart voor je eigen zones.
+
 # 0.5.0
 - Slim voorverwarmen per zone voor Thuis. Standaard uit, met een instelbare grens van 15 tot 120 minuten.
 - De planner leert lokaal uit de opwarming per kamer. De actuele schatting staat bij Basisinstellingen.

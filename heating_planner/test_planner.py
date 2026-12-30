@@ -814,4 +814,120 @@ class Tests(unittest.TestCase):
         for limit in [True,121,-10,"60"]:
             with self.assertRaises(ValueError):self.p.update_zone(self.z|{"preheat":limit})
 
+    def trip_setup(self,hours=6):
+        self.p.current=lambda:self.now(4)
+        self.p.update_zone(self.zone_with_profiles())
+        self.trip={"start":"2026-12-29T05:00","end":"2026-12-29T18:00","hours":hours}
+        self.p.update_settings(DEFAULT_SETTINGS|{"trip":self.trip,"vacation_entity":"input_boolean.demo_vacation"})
+
+    def test_return_and_restart(self):
+        self.trip_setup()
+        self.p.tick(self.now(4))
+        self.p.tick(self.now(5))
+        self.assertEqual(self.ha.calls[-1][1],14)
+        self.ha.items[0]["attributes"]["current_temperature"]=16
+        self.p.tick(self.now(14,59))
+        self.assertEqual(self.ha.calls[-1][1],14)
+        self.p.tick(self.now(15))
+        self.assertEqual(self.ha.calls[-1][1],22)
+        p=Planner(self.ha,self.path)
+        p.current=lambda:self.now(17)
+        self.ha.items[0]["attributes"]["current_temperature"]=21.9
+        self.ha.items[3]["state"]="on"
+        p.tick()
+        view=p.snapshot()["plans"][self.z["entity"]]
+        self.assertTrue(view["returning"])
+        self.assertEqual(view["scheduled"],22)
+        self.assertEqual(view["next_boundary"],self.now(18).isoformat())
+        p.tick(self.now(18))
+        self.assertEqual(p.data["mode"]["active"],"home")
+        p.tick(self.now(20))
+        self.assertEqual(self.ha.calls[-1][1],14)
+        self.assertEqual(self.ha.items[3]["state"],"on")
+
+    def test_trip_limit_manual_and_cancel(self):
+        self.trip_setup(1)
+        self.p.tick(self.now(5))
+        self.p.tick(self.now(16,59))
+        self.assertEqual(self.ha.calls[-1][1],14)
+        self.ha.items[0]["attributes"]["temperature"]=17
+        self.p.tick(self.now(17))
+        self.assertEqual(len(self.ha.calls),1)
+        self.p.update_settings(DEFAULT_SETTINGS|{"trip":None})
+        self.p.tick(self.now(17,5))
+        self.assertEqual(self.ha.calls[-1][1],19)
+
+    def test_trip_no_early_heating(self):
+        self.trip_setup(0)
+        self.p.tick(self.now(17,59))
+        self.assertEqual(self.ha.calls[-1][1],14)
+        self.p.tick(self.now(18))
+        self.assertEqual(self.ha.calls[-1][1],22)
+
+    def test_trip_invalid_dates(self):
+        self.trip_setup()
+        for bad in [{"hours":-2},{"end":"2026-12-29T04:30"},{"end":"2027-03-28T02:15"},{"end":"2027-10-31T02:15"},{"start":"invalid"}]:
+            with self.assertRaises(ValueError):self.p.update_settings(DEFAULT_SETTINGS|{"trip":self.trip|bad})
+
+    def test_timer_and_dashboard(self):
+        from planner import dashboard_states,HomeAssistant
+        timer={"entity_id":"timer.thuis","state":"idle","attributes":{}}
+        self.ha.items.append(timer)
+        self.p.update_zone(self.zone_with_profiles())
+        self.p.current=lambda:self.now(7)
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away","home_timer":"timer.thuis","dashboard":True})
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],16)
+        timer["state"]="active"
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],22)
+        desired=dashboard_states(self.p.snapshot())
+        self.assertEqual(desired["sensor.heating_planner_actief_programma"]["state"],"Thuis")
+        self.assertEqual(float(desired["sensor.heating_planner_badkamer_geplande_temperatuur"]["state"]),22)
+        self.assertEqual(desired["sensor.heating_planner_badkamer_volgende_wijziging"]["state"],self.now(9).isoformat())
+        calls=[]
+        self.ha.states=lambda:[{"entity_id":"sensor.heating_planner_actief_programma","attributes":{}},
+            {"entity_id":"sensor.heating_planner_removed","attributes":{"heating_planner_source":"local_v1"}}]
+        self.ha.call=lambda path,*a,**kw:calls.append((path,kw.get("method")))
+        HomeAssistant.publish(self.ha,desired)
+        self.assertEqual(len(calls),3)
+        self.assertIn(("states/sensor.heating_planner_removed","DELETE"),calls)
+        self.assertNotIn(("states/sensor.heating_planner_actief_programma",None),calls)
+        del self.ha.states
+        timer["state"]="idle"
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],16)
+
+    def test_dashboard_return(self):
+        helper={"entity_id":"input_datetime.verwachte_terugkomst","state":"2026-12-29 18:00:00","attributes":{"has_date":True,"has_time":True}}
+        self.ha.items.append(helper)
+        self.p.current=lambda:self.now(17)
+        self.p.update_zone(self.zone_with_profiles())
+        self.p.update_settings(DEFAULT_SETTINGS|{"manual":"away","return_entity":helper["entity_id"],"vacation_entity":"input_boolean.demo_vacation"})
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],16)
+        self.ha.items[3]["state"]="on"
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],22)
+        self.assertTrue(self.p.snapshot()["plans"][self.z["entity"]]["returning"])
+        helper["state"]="2026-12-30 18:00:00"
+        self.p.tick()
+        self.assertEqual(self.ha.calls[-1][1],14)
+        helper["state"]="unavailable"
+        self.p.tick()
+        self.assertTrue(self.p.snapshot()["mode"]["warning"])
+        self.assertEqual(self.ha.calls[-1][1],14)
+        helper["state"]="2026-12-29 18:00:00"
+        self.p.tick(self.now(18))
+        self.assertEqual(self.ha.calls[-1][1],22)
+        self.assertEqual(self.ha.items[3]["state"],"on")
+        self.ha.items[3]["state"]="off"
+        self.p.tick(self.now(18,1))
+        self.assertEqual(self.ha.calls[-1][1],16)
+
+    def test_invalid_return_helper(self):
+        self.ha.items.append({"entity_id":"input_datetime.test","attributes":{"has_time":True,"has_date":False}})
+        with self.assertRaises(ValueError):
+            self.p.update_settings(DEFAULT_SETTINGS|{"return_entity":"input_datetime.test","vacation_entity":"input_boolean.demo_vacation"})
+
 if __name__=="__main__":unittest.main()

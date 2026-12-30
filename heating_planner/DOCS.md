@@ -103,3 +103,25 @@ Voorbeeld bij 20 °C gemeten en 22 °C gewenst om 07.00 uur. Met de eerste schat
 De planner kijkt alleen naar het eerstvolgende tijdvak met een hogere instelling in Thuis. Afwezig en Vakantie blijven ongewijzigd. Een tijdelijke instelling, afwijkend handmatig setpoint, ontbrekende kamertemperatuur of open of onbekend gekoppeld raam blokkeert een nieuwe vervroegde start. Bij een open raam blijft de bestaande raampauze gelden. Een handmatige aanpassing tijdens het voorverwarmen blijft gelden tot de normale tijdvakgrens.
 
 De planner bewaart lokaal per zone een gewogen gemiddelde van de minuten per graad. Elke bruikbare meting telt voor 30% mee. Hij meet bij een bevestigd hoger setpoint tot de kamer bijna op temperatuur is of een uur is verstreken. Korte metingen onder vijf minuten en stijgingen onder 0,4 °C tellen niet mee. De schatting blijft tussen 5 en 120 minuten per graad. Dit is een benadering zonder weersvoorspelling of directe aansturing van de warmtebron.
+
+## Vakantie plannen
+
+Open **Actief verwarmingsprogramma → Vakantie plannen**. Kies vertrek en terugkomst in de tijdzone van Home Assistant en sla de programma-instellingen op. Tijden in het dubbele of ontbrekende uur bij de klokwisseling worden geweigerd. Annuleren kan door de optie uit te vinken en opnieuw op te slaan.
+
+Vanaf vertrek geldt Vakantie. Stel de maximale opwarmtijd in tussen 1 en 24 uur of kies Uit. Per actieve zone gebruikt de planner de Thuis-temperatuur op het aankomstmoment en de geleerde minuten per graad (aanvankelijk 30). Deze optie geldt ook zonder dagelijks voorverwarmen. De planner begint nooit vóór vertrek. Een open of onbekend gekoppeld raam, handmatige afwijking in het lopende tijdvak of actieve tijdelijke temperatuur blokkeert een nieuwe vervroegde start. Bij de programmawissel zelf vervallen tijdelijke instellingen zoals bij andere programmawissels.
+
+Bij aankomst geldt twee uur Thuis. Daarna volgt de planner weer je normale instellingen. Staat de vakantiehelper dan nog aan, dan geldt opnieuw Vakantie. Schakel die helper zelf uit bij thuiskomst. De planner verandert geen andere automatiseringen of helpers.
+
+## Dashboard en tijdelijk thuis
+
+Onder **Actief verwarmingsprogramma → Home Assistant** kun je een bestaande timer-helper selecteren. Start deze timer vanaf je dashboard voor Thuis en stop hem om de normale regeling te hervatten. Alleen een actieve timer heeft voorrang op gewone helpers, ook op de losse vakantie-schakelaar. Een ingeplande vakantie inclusief de twee uur na aankomst gaat voor de timer.
+
+Schakel **Dashboardsensoren publiceren** in en sla op. Kopieer de kaart naar een handmatige Home Assistant-dashboardkaart. Na wijzigingen in de zonelijst of timer kopieer je de kaart opnieuw. De planner publiceert het programma en per zone de geplande temperatuur en volgende schemagrens of bekende eindtijd. Een toekomstige vervroegde start kan veranderen en wordt niet voorspeld. Bij ontbrekende waarden staat er onbekend.
+
+Dit zijn lokale REST-statussen zonder apparaatregistratie. Ze worden ongeveer elke 30 seconden bijgewerkt en na een herstart van Home Assistant opnieuw aangemaakt. Bij stilstand van de app kunnen oude waarden zichtbaar blijven. Schakel publiceren uit terwijl de app draait om ze op te ruimen. De planner slaat bestaande gelijknamige sensoren zonder eigen markering over.
+
+## Terugkomst via je beveiligingsdashboard
+
+Maak in Home Assistant een helper **Datum en/of tijd** met zowel datum als tijd. Voeg de helper toe aan een entiteitenkaart. Kies in de planner onder **Actief verwarmingsprogramma** je vakantie-schakelaar. Vink **Vakantieplanning gebruiken** aan, kies bij **Terugkomst via** de helper en sla op. Dashboardsensoren publiceren is hiervoor niet nodig.
+
+Met deze optie vervangt de vakantie-schakelaar het ingeplande vertrek. Stel eerst de aankomst in op het dashboard en zet dan de schakelaar aan. De planner leest de lokale tijd tot op de minuut. Je kunt de aankomst onderweg verschuiven. Bij een ongeldige datum blijft Vakantie gelden. Vanaf aankomst heeft Thuis maximaal twee uur voorrang. Schakel je de vakantiemodus uit, dan volgt de planner meteen de normale instellingen. Laat je de schakelaar aan, dan geldt na twee uur weer Vakantie.

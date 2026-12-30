@@ -22,10 +22,31 @@
 <div id="banner" role="status" hidden></div>
 <div id="loading" class="card loading-card" role="status"><div class="spinner" aria-hidden="true"></div><div><h2>Verwarmingsplanner laden…</h2><p class="muted" id="loadingText">Verbinding met Home Assistant maken.</p><button id="retry" class="secondary" hidden>Opnieuw proberen</button></div></div>
 <details id="modeSettings" class="card mode-card" hidden><summary><div><span class="muted">Actief verwarmingsprogramma</span><strong id="activeMode">Thuis</strong></div><div class="mode-summary-right"><span id="modeSource" class="muted">Handmatig</span><span aria-hidden="true">⌄</span></div></summary>
-<div class="mode-detail"><p class="muted">Kies een programma voor alle actieve zones, of koppel je Home Assistant-helpers. Vakantiemodus heeft voorrang.</p>
+<p id="tripSummary" class="muted" hidden></p><div class="mode-detail"><p class="muted">Kies een programma voor alle actieve zones, of koppel je Home Assistant-helpers. Een geplande vakantie heeft voorrang op deze instellingen.</p>
 <div class="fields"><label>Handmatig programma<select id="manualMode"><option value="home">Thuis</option><option value="away">Afwezig</option><option value="vacation">Vakantie</option></select></label><label>Huisstatus-helper<select id="statusHelper"></select></label></div>
 <div class="fields" id="statusMapping" hidden><label>Status voor Afwezig<select id="awayValue"></select></label><label>Status voor Vakantie (optioneel)<select id="vacationValue"></select></label></div>
 <div class="fields"><label>Vakantie-schakelaar<select id="vacationHelper"></select></label></div>
+<section class="trip">
+<h2>Vakantie plannen</h2>
+<label class="switch"><input type="checkbox" id="tripOn"><span>Vakantieplanning gebruiken</span></label>
+<div id="tripFields" hidden>
+<label>Terugkomst via<select id="returnHelper"></select></label>
+<p id="returnTip" class="muted" hidden>Vul datum en tijd in op je dashboard. De vakantie-schakelaar hierboven start de vakantie en moet aan blijven tot je thuiskomt.</p>
+<div id="localDates">
+<div class="fields"><label>Vertrek<input id="tripStart" type="datetime-local"></label><label>Terugkomst<input id="tripEnd" type="datetime-local"></label></div>
+</div><label>Voorverwarmen voor thuiskomst<select id="tripHours"><option value="0">Uit</option><option value="1">Maximaal 1 uur eerder</option><option value="2">Maximaal 2 uur eerder</option><option value="3">Maximaal 3 uur eerder</option><option value="4">Maximaal 4 uur eerder</option><option value="6">Maximaal 6 uur eerder</option><option value="8">Maximaal 8 uur eerder</option><option value="12">Maximaal 12 uur eerder</option><option value="24">Maximaal 24 uur eerder</option></select></label>
+<p class="muted" id="tripHint"></p>
+<p class="muted">Vanaf vertrek geldt Vakantie. Elke actieve kamer kan eerder opwarmen naar de Thuis-temperatuur voor je aankomst, ook als dagelijks voorverwarmen uit staat. Na aankomst geldt twee uur Thuis. Daarna gelden je gewone instellingen weer. Je vakantie-schakelaar blijft ongewijzigd.</p>
+</div></section>
+<section class="trip">
+<h2>Home Assistant</h2>
+<label>Tijdelijk thuis<select id="homeTimer"></select></label>
+<p class="muted">Start de gekoppelde timer vanaf je dashboard om tijdelijk Thuis te gebruiken. Een geplande vakantie heeft voorrang.</p>
+<label class="switch"><input type="checkbox" id="dashboardOn"><span>Dashboardsensoren publiceren</span></label>
+<div id="dashFields" hidden><p class="muted">Na opslaan verschijnen de sensoren binnen ongeveer 30 seconden. Plak deze YAML in een handmatige dashboardkaart.</p>
+<textarea id="dashYaml" readonly rows="6" aria-label="YAML voor dashboardkaart"></textarea>
+<button id="copyDash" class="secondary" type="button">Kaart kopiëren</button></div>
+</section>
 <div class="fallback-setting duration-control"><div class="duration-heading"><label for="manualHoldMinutes">Standaardduur zonder tijdvak</label><output id="manualHoldText" for="manualHoldMinutes">1 uur</output></div><input id="manualHoldMinutes" type="range" min="15" max="720" step="15" value="60" aria-label="Standaardduur handmatige afwijking in minuten"><div class="duration-scale"><span>15 min</span><span>6 uur</span><span>12 uur</span></div><p class="muted">Een wijziging buiten de planner blijft gelden tot het volgende tijdvak. Heeft het actieve weekprogramma geen tijdvakken, dan geldt deze standaardduur.</p></div><p class="muted" id="modeWarning" hidden></p><div class="actions"><button id="saveMode" type="button">Programma-instellingen opslaan</button></div></div></details>
 <section class="topline"><div><h2>Mijn zones</h2><p class="muted" id="clock"></p></div><div class="zone-actions"><button id="reorder" class="secondary" type="button" disabled><span aria-hidden="true">↕</span> Volgorde aanpassen</button><button id="add" disabled>+ Zone toevoegen</button></div></section>
 <div id="zones" class="zones"></div>

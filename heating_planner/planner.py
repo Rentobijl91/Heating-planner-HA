@@ -29,7 +29,7 @@ RESUME_MAX_ATTEMPTS = 3
 RESUME_RETRY_SECONDS = 15
 DEFAULT_SETTINGS = {"manual": "home", "status_entity": "", "away_value": "Afwezig",
                     "vacation_value": "", "vacation_entity": "", "manual_hold_minutes": 60}
-HELPER = re.compile(r"(?:input_select|input_boolean)\.[a-z0-9_]+\Z")
+HELPER = re.compile(r"(?:input_select|input_boolean|input_datetime|timer)\.[a-z0-9_]+\Z")
 
 
 def temp(value, minimum=5, maximum=30, step=.5):
@@ -143,6 +143,64 @@ def segment(zone, now, mode="home"):
     return key,scheduled,boundary
 
 
+def local_instant(value,tz):
+    if not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d",value):
+        raise ValueError("Kies datum en tijd in de tijdzone van Home Assistant.")
+    try:
+        date=dt.datetime.fromisoformat(value).replace(tzinfo=tz)
+        if not 2000<=date.year<=2100:raise ValueError
+    except ValueError:
+        raise ValueError("Controleer de gekozen datum en tijd.")
+    if date.utcoffset()!=date.replace(fold=1).utcoffset():
+        raise ValueError("Kies een tijd buiten de overgang tussen zomer- en wintertijd.")
+    return int(date.timestamp())
+
+def validate_trip(raw,now):
+    if not isinstance(raw,dict):raise ValueError("Controleer de vakantieplanning.")
+    start=local_instant(raw.get("start"),now.tzinfo)
+    end=local_instant(raw.get("end"),now.tzinfo)
+    lead=raw.get("hours")
+    if type(lead)!=int or lead not in (0,1,2,3,4,6,8,12,24):
+        raise ValueError("Kies de maximale opwarmtijd.")
+    if end<=max(start,now.timestamp()):
+        raise ValueError("Terugkomst moet na vertrek en in de toekomst liggen.")
+    return dict(start=raw["start"],end=raw["end"],hours=lead,departure=start,arrival=end)
+
+def resolved_trip(settings,states,now):
+    helper=settings.get("return_entity")
+    if not helper:return settings.get("trip")
+    if not now or states.get(settings.get("vacation_entity"),{}).get("state")!="on":return None
+    value=states.get(helper,{}).get("state")
+    if not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?",value):return None
+    try:
+        arrival=local_instant(value[:16].replace(" ","T"),now.tzinfo)
+    except ValueError:return None
+    if now.timestamp()>=arrival+7200:return None
+    return {"departure":0,"arrival":arrival,"hours":settings["return_hours"]}
+
+def program(settings,states,previous,now):
+    mode,warning=selected_mode(settings,states,previous)
+    trip=resolved_trip(settings,states,now)
+    if now and trip and trip["departure"]<=now.timestamp()<trip["arrival"]+7200:
+        if now.timestamp()<trip["arrival"]:
+            return "vacation",None
+        return "home",None
+    if settings.get("return_entity") and states.get(settings["vacation_entity"],{}).get("state")=="on":
+        return "vacation","Controleer de terugkomst op je dashboard. De tijd ontbreekt, is verstreken of valt in de klokwisseling."
+    timer=settings.get("home_timer")
+    if timer and states.get(timer,{}).get("state")=="active":
+        return "home",None
+    return mode,warning
+
+def return_block(zone,now,mode,trip):
+    if mode!="vacation" or not trip or not trip["departure"]<=now.timestamp()<trip["arrival"]:
+        return None
+    remaining=trip["arrival"]-now.timestamp()
+    if remaining>trip["hours"]*3600:return None
+    arrival=dt.datetime.fromtimestamp(trip["arrival"],now.tzinfo)
+    target=segment(zone,arrival,"home")[1]
+    return f'return:{trip["arrival"]}:{target:g}',target,arrival
+
 def early_block(zone,now,mode,regular):
     """Only advance an actual upward home block, never the return to base."""
     key,target,edge=regular
@@ -160,7 +218,9 @@ def early_block(zone,now,mode,regular):
             return f'early:{key}:{edge.timestamp()}:{block["temp"]}',block["temp"],edge
     return None
 
-def effective_segment(zone,now,mode,applied):
+def effective_segment(zone,now,mode,applied,trip=None):
+    returning=return_block(zone,now,mode,trip)
+    if returning and applied==returning[0]:return returning
     regular=segment(zone,now,mode)
     early=early_block(zone,now,mode,regular)
     return early if early and applied==early[0] else regular
@@ -169,9 +229,9 @@ def measured(state):
     value=state.get("attributes",{}).get("current_temperature")
     return value if type(value) in (float,int) and -20<=value<=50 else None
 
-def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None, pending_resume=None):
+def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None, pending_resume=None, trip=None):
     """Describe actual vs planned setpoints without inferring the source of a change."""
-    key, scheduled, next_boundary = effective_segment(zone,now,mode,applied)
+    key, scheduled, next_boundary = effective_segment(zone,now,mode,applied,trip)
     override = override if override and override["until"] > now.timestamp() else None
     target = override["temp"] if override else scheduled
     effective_key = f'override:{override["until"]}' if override else key
@@ -188,7 +248,8 @@ def plan_view(zone, state, now, applied, override, mode="home", manual_hold=None
     return {
         "profile": mode,
         "scheduled": scheduled,
-        "preheating": key.startswith("early:") and not override,
+        "returning": key.startswith("return:") and not override,
+        "preheating": key.startswith(("early:","return:")) and not override,
         "expected": target,
         "actual": actual,
         "next_boundary": next_boundary.isoformat() if next_boundary else None,
@@ -249,6 +310,23 @@ def validate_settings(raw, states):
             raise ValueError("Kies de status die Afwezig betekent.")
         if result["vacation_value"] and (result["vacation_value"] not in options or result["vacation_value"]==result["away_value"]):
             raise ValueError("Kies een aparte vakantiestatus of laat deze leeg.")
+    if type(raw.get("dashboard",False)) is not bool:raise ValueError("Ongeldige dashboardkeuze.")
+    if raw.get("dashboard"):result["dashboard"]=True
+    timer=raw.get("home_timer","")
+    if not isinstance(timer,str) or (timer and (not timer.startswith("timer.") or not HELPER.fullmatch(timer) or timer not in states)):
+        raise ValueError("Kies een geldige timer.")
+    if timer:result["home_timer"]=timer
+    helper=raw.get("return_entity","")
+    if helper:
+        if not result["vacation_entity"]:raise ValueError("Kies ook je vakantie-schakelaar.")
+        if not isinstance(helper,str) or not helper.startswith("input_datetime.") or not HELPER.fullmatch(helper):
+            raise ValueError("Kies een datum- en tijdhelper.")
+        attrs=states.get(helper,{}).get("attributes",{})
+        if not (attrs.get("has_date") and attrs.get("has_time")):
+            raise ValueError("De terugkomsthelper moet een datum én tijd hebben.")
+        hours=raw.get("return_hours",6)
+        if type(hours)!=int or hours not in (0,1,2,3,4,6,8,12,24):raise ValueError("Kies de maximale opwarmtijd.")
+        result.update(return_entity=helper,return_hours=hours)
     return result
 
 def sensor_kind(ent,state):
@@ -307,17 +385,54 @@ def sensor_links(raw,zone,before,states):
             if not value:continue
         zone[field]=value
 
+def dashboard_states(view):
+    def item(name,value,**attrs):
+        return {"state":str(value) if value is not None else "unknown",
+                "attributes":{"friendly_name":name,"heating_planner_source":"local_v1",**attrs}}
+    active=view["mode"]["active"]
+    result={"sensor.heating_planner_actief_programma":item("Heating Planner · Programma",
+        {"home":"Thuis","away":"Afwezig","vacation":"Vakantie"}[active],icon="mdi:calendar-clock")}
+    for z in view["zones"]:
+        e=z["entity"]
+        prefix="sensor.heating_planner_"+e.split(".",1)[1]+"_"
+        plan=view["plans"].get(e,{})
+        paused=view["windows"].get(e,{}).get("paused")
+        target=plan.get("scheduled") if not paused else None
+        edge=plan.get("next_boundary")
+        deadline=plan.get("override_until") or plan.get("manual_until")
+        if deadline:edge=dt.datetime.fromtimestamp(deadline,dt.timezone.utc).isoformat()
+        trip=view["mode"].get("trip")
+        if trip and plan and view.get("time"):
+            now=dt.datetime.fromisoformat(view["time"]).timestamp()
+            boundary=next((x for x in (trip["departure"],trip["arrival"],trip["arrival"]+7200) if x>now),None)
+            if boundary and (not edge or boundary<dt.datetime.fromisoformat(edge).timestamp()):
+                edge=dt.datetime.fromtimestamp(boundary,dt.timezone.utc).isoformat()
+        result[prefix+"geplande_temperatuur"]=item(z["name"]+" · Gepland",target,device_class="temperature",unit_of_measurement="°C")
+        result[prefix+"volgende_wijziging"]=item(z["name"]+" · Volgende schemawisseling",edge,device_class="timestamp")
+    return result
+
 class HomeAssistant:
     def __init__(self):
         self.token=os.environ.get("SUPERVISOR_TOKEN","")
         if not self.token:
             raise RuntimeError("Geen Supervisor-token; start dit als Home Assistant-app.")
-    def call(self,path,data=None):
+    def call(self,path,data=None,method=None):
         req=urllib.request.Request("http://supervisor/core/api/"+path,
             headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json"},
-            data=None if data is None else json.dumps(data).encode(),method="GET" if data is None else "POST")
+            data=None if data is None else json.dumps(data).encode(),method=method or ("GET" if data is None else "POST"))
         with urllib.request.urlopen(req,timeout=8) as response:
             return json.load(response)
+    def publish(self,desired):
+        existing={s["entity_id"]:s for s in self.states() if s["entity_id"].startswith("sensor.heating_planner_")}
+        for eid,old in existing.items():
+            if old.get("attributes",{}).get("heating_planner_source")!="local_v1":
+                desired.pop(eid,None)
+            elif eid not in desired:
+                self.call("states/"+eid,method="DELETE")
+        for eid,value in desired.items():
+            old=existing.get(eid,{})
+            if old.get("state")!=value["state"] or old.get("attributes")!=value["attributes"]:
+                self.call("states/"+eid,value)
     def config(self):
         return self.call("config")
     def states(self):
@@ -477,7 +592,18 @@ class Planner:
         return {ent:s for ent,s in self.all_states().items() if valid_climate(s)}
     def update_settings(self,raw):
         with self._config_change():
-            self.data["mode"]["settings"]=validate_settings(raw,self.all_states())
+            settings=validate_settings(raw,self.all_states())
+            old=self.data["mode"]["settings"].get("trip")
+            if "expected_trip" in raw and raw["expected_trip"]!=old:
+                raise ValueError("De vakantieplanning is intussen gewijzigd. Vernieuw de pagina.")
+            if "trip" in raw and raw["trip"] is not None and raw["trip"]!=old:
+                settings["trip"]=validate_trip(raw["trip"],self.current())
+            elif old and raw.get("trip",old) is not None:
+                settings["trip"]=old
+            if settings.get("return_entity"):settings.pop("trip",None)
+            if self.data["mode"]["settings"].get("dashboard") and not settings.get("dashboard"):
+                self.data["dashboard_cleanup"]=True
+            self.data["mode"]["settings"]=settings
             self.save()
     def update_zone(self,raw):
         with self._config_change():
@@ -578,8 +704,8 @@ class Planner:
             state=all_states.get(ent)
             if not state or not valid_climate(state) or state.get("state") not in ("heat","auto"):
                 raise ValueError("Thermostaat uit of niet beschikbaar. Hervatten is nog niet uitgevoerd.")
-            mode,_=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
-            key,target,_=effective_segment(z,now,mode,self.data["applied"].get(ent))
+            mode,_=program(self.data["mode"]["settings"],all_states,self.data["mode"]["active"],now)
+            key,target,_=effective_segment(z,now,mode,self.data["applied"].get(ent),resolved_trip(self.data["mode"]["settings"],all_states,now))
             temp(target,*limits(state))
             self.data["overrides"].pop(ent,None)
             self.data["applied"].pop(ent,None)
@@ -609,7 +735,7 @@ class Planner:
                 raise ValueError("Kies 15 tot 720 minuten.")
             target=temp(raw.get("temp"),*limits(state))
             until=now.timestamp()+minutes*60
-            mode,_=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
+            mode,_=program(self.data["mode"]["settings"],all_states,self.data["mode"]["active"],now)
             self.data["overrides"][ent]={"temp":target,"until":until,"profile":mode}
             self.data["applied"].pop(ent,None)
             self.data["manual_holds"].pop(ent,None)
@@ -649,7 +775,7 @@ class Planner:
             now=now or self.current()
             all_states=self.all_states()
             states={e:s for e,s in all_states.items() if valid_climate(s)}
-            mode,warning=selected_mode(self.data["mode"]["settings"],all_states,self.data["mode"]["active"])
+            mode,warning=program(self.data["mode"]["settings"],all_states,self.data["mode"]["active"],now)
             changed=False
             previous_event=self.data["events"][:1]
             old_windows=deepcopy(self.data["windows"])
@@ -715,7 +841,15 @@ class Planner:
                         if started or (eligible and not pending and applied==key and abs(actual-target)<1e-5
                               and early[2].timestamp()-now.timestamp()<=60*(early[1]-current)*self.data["heat_rates"].get(ent,30)):
                             key,target,next_boundary=early
-                    heating=key.startswith("early:")
+                    returning=return_block(z,now,mode,resolved_trip(self.data["mode"]["settings"],all_states,now))
+                    if returning and not override:
+                        started=applied==returning[0] or (pending and pending["key"]==returning[0])
+                        if started or (not pending and clear and current is not None
+                            and returning[1]>target and returning[1]>current
+                            and (applied!=key or abs(actual-target)<1e-5)
+                            and returning[2].timestamp()-now.timestamp()<=60*(returning[1]-current)*self.data["heat_rates"].get(ent,30)):
+                            key,target,next_boundary=returning
+                    heating=key.startswith(("early:","return:"))
                     temp(target,*limits(s))
                     if pending:
                         if pending["key"]==key:
@@ -792,7 +926,8 @@ class Planner:
                     "target":a.get("temperature"),"min":lo,"max":hi,"step":step,"mode":s["state"]})
             settings=self.data["mode"]["settings"]
             active=self.data["mode"]["active"]
-            resolved,warning=selected_mode(settings,all_states,active)
+            trip=resolved_trip(settings,all_states,now)
+            resolved,warning=program(settings,all_states,active,now)
             # If none of the zones is enabled, show resolved mode without sending commands.
             if not any(z["enabled"] for z in self.data["zones"].values()): active=resolved
             helpers=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),
@@ -800,7 +935,7 @@ class Planner:
                      for ent,s in sorted(all_states.items()) if HELPER.fullmatch(ent)]
             plans = {
                 ent: plan_view(zone, states.get(ent), now, self.data["applied"].get(ent),
-                               self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent),self.data["pending_resumes"].get(ent))
+                               self.data["overrides"].get(ent),active,self.data["manual_holds"].get(ent),self.data["pending_resumes"].get(ent),trip)
                 for ent, zone in self.data["zones"].items() if now and zone["enabled"]
             }
             sensors=[{"entity":ent,"name":s.get("attributes",{}).get("friendly_name",ent),"kind":kind,
@@ -813,7 +948,7 @@ class Planner:
             return {"heat_rates":deepcopy(self.data["heat_rates"]),"events":deepcopy(self.data["events"]),"windows":windows,"sensors":sensors,"batteries":batteries,
                 "time":now.isoformat() if now else None,"timezone":self.info.get("time_zone"),
                 "entities":entities,"zones":[deepcopy(self.data["zones"][ent]) for ent in self.data["zone_order"]],"overrides":deepcopy(self.data["overrides"]),
-                "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
+                "status":deepcopy(self.status),"plans":plans,"mode":{"active":active,"resolved":resolved,"trip":trip,"warning":warning,"settings":deepcopy(settings)},"helpers":helpers,"error":err}
 
 def server(planner,demo=False):
     nonce=secrets.token_urlsafe(32)
@@ -886,6 +1021,24 @@ def server(planner,demo=False):
             except Exception as e:
                 LOG.warning("Request: %s",type(e).__name__)
                 self.respond(503,{"error":"Opslaan mislukt. Controleer Home Assistant en de app-log."})
+    def dashboard_loop():
+        while True:
+            try:
+                with planner.lock:
+                    enabled=planner.data["mode"]["settings"].get("dashboard")
+                    cleanup=planner.data.get("dashboard_cleanup")
+                if enabled or cleanup:
+                    view=planner.snapshot() if enabled else None
+                    if not view or (not view["error"] and view["mode"]["settings"].get("dashboard")):
+                        planner.ha.publish(dashboard_states(view) if enabled else {})
+                        if cleanup:
+                            with planner.lock:
+                                planner.data.pop("dashboard_cleanup",None)
+                                planner.save()
+            except Exception as e:
+                LOG.warning("Dashboard niet bijgewerkt: %s",type(e).__name__)
+            time.sleep(30)
+    if not demo:threading.Thread(target=dashboard_loop,daemon=True).start()
     def loop():
         while True:
             try: planner.tick()
