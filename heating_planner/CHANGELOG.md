@@ -1,3 +1,10 @@
+# 0.3.8
+- Tik op een blauw tijdvak in het weekoverzicht om tijden en temperatuur direct te bewerken; tik op grijs om op die plek een nieuw tijdvak te maken.
+- Sleep een tijdvak binnen dezelfde dag of pas begin en eind aan met de handgrepen (stappen van 15 minuten, zonder overlap).
+- Een grotere dagtijdlijn en compacte tijdvaklijst maken ook korte tijdvakken eenvoudig te bewerken, met een exacte tijdinvoer als alternatief.
+- Kopieer een dag met één selectie naar werkdagen, weekend of alle dagen.
+- De grijze en blauwe blokken met temperatuurweergave en de bestaande lokale opslag blijven behouden; wijzigingen worden pas na Opslaan toegepast.
+
 # 0.3.7
 - Tijdelijk instellen stuurt de gekozen temperatuur direct, ook als Home Assistant die al meldt.
 - De planner controleert de terugmelding bij de volgende controle en probeert maximaal drie keer; een mislukte tijdelijke instelling is zichtbaar.

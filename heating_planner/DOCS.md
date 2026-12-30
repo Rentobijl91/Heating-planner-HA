@@ -7,6 +7,14 @@
 5. Controleer in Home Assistant of de geselecteerde thermostaat in verwarmingsmodus staat en een setpoint accepteert. Zet concurrerende Tado-schema's of automatiseringen voor uitsluitend die zone uit of configureer ze zo dat ze geen setpoints overschrijven. Laat beschermende raam- en vorstbeveiliging actief.
 6. Activeer het schema en sla het op. Binnen ongeveer 15 seconden nadat de app Home Assistant kan bereiken, probeert de planner de huidige geplande temperatuur toe te passen.
 
+## Tijdvakken bewerken
+
+- Tik op een blauw tijdvak voor de begintijd, eindtijd en temperatuur. Met de plus- en minknoppen pas je tijden per 15 minuten en temperaturen per 0,5 °C aan; exacte tijden invoeren blijft mogelijk, inclusief 24:00 als eindtijd.
+- Tik op een grijs deel van het weekoverzicht of de dagtijdlijn om daar een tijdvak toe te voegen. De planner stelt een passend vrij interval van maximaal een uur voor.
+- Sleep de blauwe blokken binnen dezelfde dag. De handgrepen aan de randen veranderen de duur. Op smalle schermen kun je de grotere dagtijdlijn horizontaal doorlopen; heel korte blokken bewerk je via de tijdvakdialoog of compacte lijst. Een blok kan niet over een ander blok of over middernacht heen worden gesleept.
+- Kies **Kopieer deze dag** en selecteer werkdagen, weekend, alle dagen of losse dagen. De gekozen doeldagen worden vervangen binnen het programma dat je bewerkt.
+- Kies **Opslaan** om de wijzigingen aan Home Assistant door te geven. **Toepassen** in de tijdvakdialoog verandert alleen het lokale concept. De weekprogramma's en bestaande temperaturen worden niet automatisch gewijzigd bij het installeren van de update.
+
 ## Gedrag
 
 - Planning in de tijdzone van Home Assistant, in graden Celsius.

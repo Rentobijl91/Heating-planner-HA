@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const days=["Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag","Zaterdag","Zondag"];
 const clone=x=>JSON.parse(JSON.stringify(x));
 const profileNames={home:"Thuis",away:"Afwezig",vacation:"Vakantie"};
-let orderDraft=[],orderSaving=false,resumeCheckingUntil=0;
+let orderDraft=[],orderSaving=false,resumeCheckingUntil=0,activeDrag=null,ignoreTimelineClickUntil=0,blockEdit=null;
 let state={zones:[],entities:[],helpers:[]}, draft=null, selectedDay=0, selectedProfile="home", dirty=false, busy=false, loading=true, inFlight=false, modeDirty=false;
 const prefix=document.querySelector('meta[name=ingress-prefix]').content||location.pathname.match(/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+/)?.[0]||"";
 function profile(){return draft.profiles[selectedProfile]}
@@ -83,7 +83,8 @@ function setupTemperatureInput(input,label,onChange){
 function displayTemp(t){return Number.isFinite(t)?t.toLocaleString("nl-NL")+"°":"—"}
 function timeText(m){return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")}
 function parseTime(value){if(value==="24:00")return 1440;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(value))return null;const [h,m]=value.split(":").map(Number);return h*60+m}
-function mark(){dirty=true;$("save").textContent="Opslaan *"}
+function syncSaveButtons(){$("save").textContent=dirty?"Opslaan *":"Opslaan";$("saveSchedule").disabled=!dirty;$("saveSchedule").textContent=dirty?"Opslaan *":"Opslaan"}
+function mark(){dirty=true;syncSaveButtons()}
 function canLeave(){return !dirty||confirm("Wijzigingen weggooien?")}
 function setDraft(zone){draft=prepareDraft(zone);selectedDay=0;selectedProfile=state.mode?.active||"home";dirty=false;render()}
 function makeDraft(ent){const base=Number.isFinite(ent.target)&&ent.target>=ent.min&&ent.target<=ent.max?ent.target:ent.min;const schedule={base,days:Array.from({length:7},()=>[])};return{entity:ent.entity,name:cleanFriendlyName(ent.name,ent.entity),name_mode:"auto",enabled:false,profiles:Object.fromEntries(Object.keys(profileNames).map(k=>[k,clone(schedule)]))}}
@@ -95,7 +96,7 @@ async function refresh(){
   $("clock").textContent=state.time?new Date(state.time).toLocaleString("nl-NL",{timeZone:state.timezone,weekday:"long",hour:"2-digit",minute:"2-digit"})+" · "+state.timezone:"Geen verbinding";
   if(state.error)notify(state.error,true);else if(state.demo&&!$("banner").textContent)notify("Demomodus · er worden geen echte apparaten aangestuurd.");
   else if($("banner").dataset.connectionError==="true"){$("banner").hidden=true;$("banner").dataset.connectionError=""}
-  renderMode();renderZones();if(!draft&&state.zones.length){setDraft(state.zones[0])}else if(draft){renderStatus();renderProfileTabs();renderWeek()}
+  renderMode();renderZones();if(!draft&&state.zones.length){setDraft(state.zones[0])}else if(draft){renderStatus();renderProfileTabs();if(!$("blockDialog").open&&!activeDrag&&!$("week").contains(document.activeElement))renderWeek();if(!activeDrag)updateCurrentMarkers()}
  }catch(e){
   if(loading){$("loading").hidden=false;$("loadingText").textContent="Verbinding duurt langer dan verwacht. We proberen het automatisch opnieuw.";$("retry").hidden=false}
   else {notify("Verbinding tijdelijk onderbroken. Opnieuw proberen…",true);$("banner").dataset.connectionError="true"}
@@ -271,36 +272,208 @@ function renderStatus(){if(!draft)return;renderName();const e=entityFor(draft.en
  renderDuration();
 }
 function chooseDay(i){selectedDay=i;renderWeek();renderDay()}
-function validTimeBlock(b){return Number.isFinite(b.start)&&Number.isFinite(b.end)&&b.end>b.start&&b.start>=0&&b.end<=1440}
+function validTimeBlock(b){return Number.isInteger(b.start)&&Number.isInteger(b.end)&&b.end>b.start&&b.start>=0&&b.end<=1440}
 function baseRanges(blocks){
  const sorted=blocks.filter(validTimeBlock).slice().sort((a,b)=>a.start-b.start);
  const gaps=[];let end=0;
  for(const b of sorted){if(b.start>end)gaps.push([end,b.start]);end=Math.max(end,b.end)}
  if(end<1440)gaps.push([end,1440]);return gaps;
 }
-function renderWeek(){if(!draft)return;const wrap=$("week");wrap.replaceChildren();$("baseLegend").textContent="Basis "+displayTemp(profile().base);
- let currentDay=-1,minute=null;if(state.time){const date=new Date(state.time);const parts=new Intl.DateTimeFormat("en-GB",{timeZone:state.timezone,weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date),get=t=>parts.find(p=>p.type===t)?.value;currentDay=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(get("weekday"));minute=Number(get("hour"))*60+Number(get("minute"))}
- for(let i=0;i<7;i++){const row=node("div",null,"weekrow"),label=node("button",days[i].slice(0,2), "weekday"+(selectedDay===i?" active":""));label.onclick=()=>chooseDay(i);row.append(label);
- const track=node("div",null,"track");track.onclick=()=>chooseDay(i);track.title="Buiten de tijdvakken: "+displayTemp(profile().base);for(let n=1;n<4;n++){const line=node("span",null,"trackline");line.style.left=(n*25)+"%";track.append(line)}
- const blocks=profile().days[i];
- for(const [start,end] of baseRanges(blocks)){
-  const gap=node("div",null,"base-segment");gap.style.left=start/1440*100+"%";gap.style.width=(end-start)/1440*100+"%";
-  const label=node("span",displayTemp(profile().base),"base-label");gap.append(label);track.append(gap);
+// Keep the existing data format, including schedules using exact minutes.
+function sortedBlocks(blocks){return blocks.slice().sort((a,b)=>a.start-b.start)}
+function clamp(n,lo,hi){return Math.min(hi,Math.max(lo,n))}
+function newRangeForGap(gap,at=gap[0]){
+ const [lo,hi]=gap,duration=Math.min(60,hi-lo);
+ if(duration<=0)return null;
+ const start=clamp(Math.round(at/15)*15,lo,hi-duration);
+ return {start,end:start+duration};
+}
+function defaultNewRange(blocks){
+ const gaps=baseRanges(blocks);
+ const morning=gaps.map(([lo,hi])=>[Math.max(lo,360),hi]).find(([lo,hi])=>hi-lo>=60);
+ const gap=morning||gaps.find(([lo,hi])=>hi-lo>=60)||gaps.sort((a,b)=>(b[1]-b[0])-(a[1]-a[0]))[0];
+ return gap?newRangeForGap(gap):null;
+}
+function dragBounds(blocks,block){
+ if(!validTimeBlock(block))return null;
+ let lo=0,hi=1440;
+ for(const b of blocks){if(b===block)continue;
+  if(!validTimeBlock(b)||b.start<block.end&&b.end>block.start)return null;
+  if(b.end<=block.start)lo=Math.max(lo,b.end);
+  if(b.start>=block.end)hi=Math.min(hi,b.start);
  }
- for(const [j,b] of blocks.entries()){if(!validTimeBlock(b))continue;const seg=node("button",b.end-b.start>=105?displayTemp(b.temp):"", "segment");seg.style.left=b.start/1440*100+"%";seg.style.width=(b.end-b.start)/1440*100+"%";seg.title=timeText(b.start)+"–"+timeText(b.end)+" · "+displayTemp(b.temp);seg.setAttribute("aria-label",days[i]+" "+seg.title);seg.onclick=ev=>{ev.stopPropagation();chooseDay(i);document.getElementById("block-"+j)?.focus()};track.append(seg)}
- if(i===currentDay&&minute!==null){const l=node("span",null,"nowline");l.style.left=minute/1440*100+"%";track.append(l)}row.append(track);wrap.append(row)}}
-function renderDay(){if(!draft)return;$("dayTitle").textContent=days[selectedDay];$("dayTabs").replaceChildren();days.forEach((d,i)=>{const b=node("button",d.slice(0,2),i===selectedDay?"active":"");b.onclick=()=>chooseDay(i);$("dayTabs").append(b)});
- const wrap=$("blocks");wrap.replaceChildren();if(!profile().days[selectedDay].length)wrap.append(node("p","Geen tijdvakken: de basistemperatuur geldt de hele dag.","muted"));
- profile().days[selectedDay].forEach((b,j)=>{const row=node("div",null,"blockrow");function field(label,key){const l=node("label",label),inp=node("input");
- if(key==="temp"){
-  const field=node("div",null,"temp-field");inp.id="block-temp-"+j;l.htmlFor=inp.id;field.append(l,inp);
-  bounds(inp,entityFor(draft.entity));setTemperatureInput(inp,b.temp);
-  setupTemperatureInput(inp,"Temperatuur tijdvak "+(j+1),value=>{b.temp=value;mark();renderWeek()});return field;
+ return {lo,hi};
+}
+function draggedRange(original,bounds,mode,deltaMinutes){
+ const delta=Math.round(deltaMinutes/15)*15,length=original.end-original.start;
+ const minLength=Math.min(15,length);
+ if(mode==="start")return {start:clamp(original.start+delta,bounds.lo,original.end-minLength),end:original.end};
+ if(mode==="end")return {start:original.start,end:clamp(original.end+delta,original.start+minLength,bounds.hi)};
+ const start=clamp(original.start+delta,bounds.lo,bounds.hi-length);
+ return {start,end:start+length};
+}
+function validateBlockEdit(block,others,entity){
+ if(!validTimeBlock(block))return "Kies geldige tijden binnen één dag. De eindtijd moet na de begintijd liggen.";
+ const min=entity?.min??5,max=entity?.max??30,step=entity?.step??.5,t=block.temp;
+ if(!Number.isFinite(t)||t<min||t>max)return "Kies een temperatuur tussen "+temperatureText(min)+" en "+temperatureText(max)+" °C.";
+ if(Math.abs(t*2-Math.round(t*2))>1e-6&&Math.abs((t-min)/step-Math.round((t-min)/step))>1e-6)return "Gebruik halve graden of een temperatuurstap van jouw thermostaat.";
+ if(others.some(b=>block.start<b.end&&block.end>b.start))return "Dit tijdvak overlapt een ander tijdvak. Pas de begin- of eindtijd aan.";
+ return "";
+}
+function setSegmentGeometry(seg,b){
+ seg.style.left=b.start/1440*100+"%";seg.style.width=(b.end-b.start)/1440*100+"%";
+}
+function timeRangeText(b){return timeText(b.start)+" – "+timeText(b.end)}
+function currentMarker(){
+ if(!state.time)return {day:-1,minute:null};
+ const parts=new Intl.DateTimeFormat("en-GB",{timeZone:state.timezone,weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(new Date(state.time));
+ const get=t=>parts.find(p=>p.type===t)?.value;
+ return {day:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(get("weekday")),minute:Number(get("hour"))*60+Number(get("minute"))};
+}
+function timelineClickAllowed(){return !busy&&!activeDrag&&Date.now()>=ignoreTimelineClickUntil}
+function attachBlockDrag(seg,track,day,block){
+ let gesture=null;
+ function finish(ev,cancel){
+  if(!gesture||gesture.id!==ev.pointerId)return;
+  const g=gesture;gesture=null;activeDrag=null;
+  if(!g.moved){return}
+  ignoreTimelineClickUntil=Date.now()+350;
+  if(!cancel&&g.draft===draft&&g.profile===selectedProfile&&profile().days[day].includes(block)){
+   if(g.next.start!==block.start||g.next.end!==block.end){
+    block.start=g.next.start;block.end=g.next.end;profile().days[day]=sortedBlocks(profile().days[day]);selectedDay=day;mark();
+   }
+  }
+  renderWeek();renderDay();
  }
- inp.type="text";inp.inputMode="text";inp.placeholder="uu:mm";inp.maxLength=5;inp.value=b[key]===null?"":timeText(b[key]);inp.setAttribute("pattern","(?:[01][0-9]|2[0-3]):[0-5][0-9]"+(key==="end"?"|24:00":""));if(key==="start")inp.id="block-"+j;
- inp.oninput=()=>{b[key]=parseTime(inp.value);mark();renderWeek()};l.append(inp);return l}
- row.append(field("Van","start"),field("Tot","end"),field("°C","temp"));const del=node("button","×","danger secondary");del.setAttribute("aria-label","Verwijder tijdvak");del.onclick=()=>{profile().days[selectedDay].splice(j,1);mark();renderDay();renderWeek()};row.append(del);wrap.append(row)})}
-function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);$("save").textContent=dirty?"Opslaan *":"Opslaan";$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
+ seg.onpointerdown=ev=>{
+  if(ev.button!==0||ev.isPrimary===false||busy||activeDrag||$("blockDialog").open)return;
+  const bounds=dragBounds(profile().days[day],block),width=track.getBoundingClientRect().width;
+  if(!bounds||!width)return;
+  const original={start:block.start,end:block.end},mode=ev.target?.dataset?.dragMode||"move";
+  gesture={id:ev.pointerId,x:ev.clientX,y:ev.clientY,width,mode,bounds,original,next:original,moved:false,draft,profile:selectedProfile};
+  activeDrag=gesture;
+  try{seg.setPointerCapture(ev.pointerId)}catch{gesture=null;activeDrag=null}
+ };
+ seg.onpointermove=ev=>{
+  if(!gesture||gesture.id!==ev.pointerId)return;
+  const g=gesture,dx=ev.clientX-g.x,dy=ev.clientY-g.y;
+  if(!g.moved){if(Math.abs(dx)<6||Math.abs(dx)<Math.abs(dy))return;g.moved=true;seg.classList.add("dragging");}
+  if(ev.cancelable)ev.preventDefault();
+  g.next=draggedRange(g.original,g.bounds,g.mode,dx*1440/g.width);
+  setSegmentGeometry(seg,g.next);
+  seg.title=timeRangeText(g.next)+" · "+displayTemp(block.temp);
+  const preview=track.querySelector(".drag-preview");
+  if(preview){preview.hidden=false;preview.textContent=timeRangeText(g.next)+" · "+displayTemp(block.temp)}
+ };
+ seg.onpointerup=ev=>finish(ev,false);
+ seg.onpointercancel=ev=>finish(ev,true);
+ seg.onlostpointercapture=ev=>finish(ev,true);
+}
+function makeTimeline(day,expanded=false,marker=currentMarker()){
+ const track=node("div",null,"track"+(expanded?" day-track":""));track.dataset.day=String(day);
+ const blocks=profile().days[day];
+ for(let n=1;n<(expanded?12:4);n++){
+  const line=node("span",null,"trackline");line.style.left=(n*100/(expanded?12:4))+"%";track.append(line);
+ }
+ for(const gap of baseRanges(blocks)){
+  const [start,end]=gap,base=node("button",null,"base-segment");base.type="button";setSegmentGeometry(base,{start,end});
+  base.title=timeRangeText({start,end})+" · Basis "+displayTemp(profile().base)+" · Tijdvak toevoegen";
+  base.setAttribute("aria-label",days[day]+" "+base.title);
+  base.append(node("span",displayTemp(profile().base),"base-label"));
+  base.onclick=ev=>{
+   if(!timelineClickAllowed())return;
+   const rect=track.getBoundingClientRect(),at=ev.detail===0||!rect.width?start:(ev.clientX-rect.left)*1440/rect.width;
+   openBlockEditor(day,null,newRangeForGap(gap,at));
+  };
+  track.append(base);
+ }
+ for(const b of sortedBlocks(blocks)){
+  if(!validTimeBlock(b))continue;
+  const seg=node("button",null,"segment");seg.type="button";setSegmentGeometry(seg,b);
+  seg.title=timeRangeText(b)+" · "+displayTemp(b.temp);seg.setAttribute("aria-label",days[day]+" "+seg.title+" bewerken");
+  const left=node("span",null,"resize-handle resize-start");left.dataset.dragMode="start";left.setAttribute("aria-hidden","true");
+  const right=node("span",null,"resize-handle resize-end");right.dataset.dragMode="end";right.setAttribute("aria-hidden","true");
+  seg.append(left,node("span",displayTemp(b.temp),"segment-label"),right);
+  seg.onclick=()=>{if(timelineClickAllowed())openBlockEditor(day,b)};
+  attachBlockDrag(seg,track,day,b);track.append(seg);
+ }
+ if(day===marker.day&&marker.minute!==null){const l=node("span",null,"nowline");l.style.left=marker.minute/1440*100+"%";track.append(l)}
+ const preview=node("span",null,"drag-preview");preview.hidden=true;track.append(preview);
+ return track;
+}
+function updateCurrentMarkers(){
+ const marker=currentMarker();
+ for(const track of document.querySelectorAll("#week .track, #dayTimeline .track")){
+  const previous=track.querySelector(".nowline");
+  if(Number(track.dataset.day)!==marker.day||marker.minute===null){previous?.remove();continue}
+  const line=previous||node("span",null,"nowline");line.style.left=marker.minute/1440*100+"%";if(!previous)track.append(line);
+ }
+}
+function renderWeek(){
+ if(!draft||activeDrag)return;
+ const wrap=$("week");wrap.replaceChildren();$("baseLegend").textContent="Basis "+displayTemp(profile().base);
+ const marker=currentMarker();
+ for(let i=0;i<7;i++){
+  const row=node("div",null,"weekrow"+(selectedDay===i?" selected-day":""));
+  const label=node("button",days[i].slice(0,2),"weekday"+(selectedDay===i?" active":""));label.type="button";label.setAttribute("aria-label",days[i]);label.setAttribute("aria-pressed",String(selectedDay===i));
+  label.onclick=()=>chooseDay(i);row.append(label,makeTimeline(i,false,marker));wrap.append(row);
+ }
+}
+function renderDay(){
+ if(!draft||activeDrag)return;
+ $("dayTitle").textContent=days[selectedDay];$("dayTabs").replaceChildren();
+ days.forEach((d,i)=>{const b=node("button",d.slice(0,2),i===selectedDay?"active":"");b.type="button";b.setAttribute("aria-label",d);b.setAttribute("aria-pressed",String(i===selectedDay));b.onclick=()=>chooseDay(i);$("dayTabs").append(b)});
+ const timeline=$("dayTimeline"),key=draft.entity+":"+selectedProfile+":"+selectedDay;
+ const scroll=timeline.dataset.key===key?timeline.scrollLeft:0;timeline.dataset.key=key;
+ const inner=node("div",null,"day-timeline-inner"),axis=node("div",null,"day-axis");
+ for(let hour=0;hour<=24;hour+=2)axis.append(node("span",String(hour).padStart(2,"0")));
+ inner.append(axis,makeTimeline(selectedDay,true));timeline.replaceChildren(inner);timeline.scrollLeft=scroll;
+ const wrap=$("blocks"),blocks=sortedBlocks(profile().days[selectedDay]);wrap.replaceChildren();
+ if(!blocks.length)wrap.append(node("p","Geen tijdvakken. Tik in de grijze tijdlijn of voeg een tijdvak toe.","muted empty-day"));
+ for(const b of blocks){
+  const button=node("button",null,"day-block");button.type="button";
+  button.append(node("span","", "block-color"),node("strong",timeRangeText(b),"block-times"),node("span",displayTemp(b.temp),"block-temperature-value"),node("span","›","block-chevron"));
+  button.setAttribute("aria-label",timeRangeText(b)+" · "+displayTemp(b.temp)+" bewerken");
+  button.onclick=()=>openBlockEditor(selectedDay,b);wrap.append(button);
+ }
+}
+function suggestedTemperature(){
+ const e=entityFor(draft.entity),base=Number.isFinite(profile().base)?profile().base:19;
+ return halfDegreeStep(base+1.5,1,e?.min??5,e?.max??30,base);
+}
+function updateBlockPreview(){
+ const start=parseTime($("blockStart").value),end=parseTime($("blockEnd").value),temp=parseTemperature($("blockTemperature").value);
+ const block={start,end,temp},seg=$("blockPreviewSegment");
+ seg.hidden=!validTimeBlock(block);
+ if(validTimeBlock(block)){setSegmentGeometry(seg,block);seg.textContent=displayTemp(temp);$("blockPreviewDuration").textContent=formatDuration(end-start)}
+ else $("blockPreviewDuration").textContent="—";
+ $("blockError").hidden=true;
+}
+function openBlockEditor(day,block=null,range=null){
+ if(!draft||busy||$("blockDialog").open)return;
+ const chosen=profile().days[day];
+ if(!block&&chosen.length>=48){notify("Maximaal 48 tijdvakken per dag.",true);return}
+ const value=block||{...(range||defaultNewRange(chosen)),temp:suggestedTemperature()};
+ if(!validTimeBlock(value)){notify("Er is geen vrij tijdvak. Pas een bestaand blok aan.",true);return}
+ blockEdit={draft,profile:selectedProfile,day,block};
+ chooseDay(day);
+ $("blockDialogTitle").textContent=block?"Tijdvak bewerken":"Tijdvak toevoegen";
+ $("blockDialogContext").textContent=zoneLabel(draft)+" · "+days[day]+" · "+profileNames[selectedProfile];
+ $("blockStart").value=timeText(value.start);$("blockEnd").value=timeText(value.end);
+ bounds($("blockTemperature"),entityFor(draft.entity));setTemperatureInput($("blockTemperature"),value.temp);
+ $("blockDelete").hidden=!block;$("blockApply").textContent=block?"Toepassen":"Toevoegen";updateBlockPreview();
+ $("blockDialog").showModal();
+}
+function saveBlockEdit(){
+ if(!blockEdit||blockEdit.draft!==draft||blockEdit.profile!==selectedProfile)return;
+ const {day,block}=blockEdit,blocks=profile().days[day];
+ const next={start:parseTime($("blockStart").value),end:parseTime($("blockEnd").value),temp:parseTemperature($("blockTemperature").value)};
+ const error=validateBlockEdit(next,blocks.filter(b=>b!==block),entityFor(draft.entity));
+ if(error){$("blockError").textContent=error;$("blockError").hidden=false;return}
+ if(block)Object.assign(block,next);else blocks.push(next);
+ profile().days[day]=sortedBlocks(blocks);mark();$("blockDialog").close();renderWeek();renderDay();
+}
+function render(){renderZones();$("editor").hidden=!draft;if(!draft)return;renderName(true);const e=entityFor(draft.entity);bounds($("base"),e);setTemperatureInput($("base"),profile().base);$("enabled").checked=draft.enabled;$("remove").hidden=!state.zones.some(z=>z.entity===draft.entity);syncSaveButtons();$("overrideTemp").dataset.edited="";setTemperatureInput($("overrideTemp"),overrideInputValue(state.plans?.[draft.entity],e?.target,profile().base));renderStatus();renderProfileTabs();renderWeek();renderDay()}
 function openAdd(){if(!canLeave())return;const choices=state.entities.filter(e=>!state.zones.some(z=>z.entity===e.entity));if(!choices.length){notify("Geen ongebruikte verwarmingszones beschikbaar.",true);return}$("entity").replaceChildren();choices.forEach(e=>{const o=node("option",cleanFriendlyName(e.name,e.entity)+" · "+e.entity);o.value=e.entity;$("entity").append(o)});$("addDialog").showModal()}
 $("add").onclick=openAdd;$("emptyAdd").onclick=openAdd;
 $("addDialog").addEventListener("close",()=>{if($("addDialog").returnValue==="default"){const e=entityFor($("entity").value);if(e){setDraft(makeDraft(e));mark()}}});
@@ -308,9 +481,29 @@ $("name").oninput=()=>{draft.name=$("name").value;mark();renderName();renderZone
 $("autoName").onchange=()=>{draft.name_mode=$("autoName").checked?"auto":"custom";if(draft.name_mode==="auto")draft.name=automaticName(draft);mark();renderName(true);renderZones();if(draft.name_mode==="custom")$("name").focus()};
 setupTemperatureInput($("base"),"Basistemperatuur",value=>{profile().base=value;mark();renderWeek()});
 $("enabled").onchange=()=>{draft.enabled=$("enabled").checked;mark()};
-$("newBlock").onclick=()=>{const all=profile().days[selectedDay];if(all.length>=48)return;const sorted=all.filter(b=>Number.isFinite(b.start)&&Number.isFinite(b.end)).sort((a,b)=>a.start-b.start);let start=360;for(const b of sorted){if(start+60<=b.start)break;if(start<b.end)start=b.end}if(start+60>1440){start=0;for(const b of sorted){if(start+60<=b.start)break;if(start<b.end)start=b.end}}if(start+60>1440){notify("Geen vrij tijdvak van een uur; pas een bestaand blok aan.",true);return}const e=entityFor(draft.entity);let t=halfDegreeStep((profile().base??19)+1.5,1,e?.min??5,e?.max??30);all.push({start,end:start+60,temp:t});mark();renderDay();renderWeek();document.getElementById("block-"+(all.length-1))?.focus()};
-$("copyDay").onclick=()=>{$("destinations").replaceChildren();days.forEach((d,i)=>{if(i===selectedDay)return;const l=node("label"),c=node("input");c.type="checkbox";c.value=i;l.append(c,node("span",d));$("destinations").append(l)});$("copyDialog").showModal()};
-$("copyDialog").addEventListener("close",()=>{if($("copyDialog").returnValue==="default"){for(const c of $("destinations").querySelectorAll(":checked"))profile().days[Number(c.value)]=clone(profile().days[selectedDay]);mark();renderWeek()}});
+$("newBlock").onclick=()=>openBlockEditor(selectedDay);
+$("saveSchedule").onclick=()=>$("save").click();
+setupTemperatureInput($("blockTemperature"),"Temperatuur tijdvak",updateBlockPreview);
+for(const id of ["blockStart","blockEnd"])$(id).oninput=updateBlockPreview;
+for(const b of $("blockDialog").querySelectorAll("[data-time]"))b.onclick=()=>{
+ const input=$(b.dataset.time),value=parseTime(input.value);
+ const fallback=b.dataset.time==="blockStart"?360:420;
+ input.value=timeText(clamp((value??fallback)+Number(b.dataset.step),b.dataset.time==="blockStart"?0:1,b.dataset.time==="blockStart"?1439:1440));
+ updateBlockPreview();
+};
+$("blockForm").onsubmit=ev=>{ev.preventDefault();saveBlockEdit()};
+$("blockCancel").onclick=()=>$("blockDialog").close();
+$("blockDelete").onclick=()=>{
+ if(!blockEdit||blockEdit.draft!==draft||blockEdit.profile!==selectedProfile||!blockEdit.block)return;
+ const {day,block}=blockEdit;profile().days[day]=profile().days[day].filter(b=>b!==block);
+ mark();$("blockDialog").close();renderWeek();renderDay();
+};
+$("blockDialog").addEventListener("close",()=>{blockEdit=null});
+$("copyDay").onclick=()=>{$("destinations").replaceChildren();days.forEach((d,i)=>{if(i===selectedDay)return;const l=node("label"),c=node("input");c.type="checkbox";c.value=i;l.append(c,node("span",d));$("destinations").append(l)});$("copyDialog").returnValue="";$("copyDialog").showModal()};
+for(const b of $("copyShortcuts").querySelectorAll("button"))b.onclick=()=>{
+ const group=b.dataset.days;for(const c of $("destinations").querySelectorAll("input")){const day=Number(c.value);c.checked=group==="all"||group==="weekdays"&&day<5||group==="weekend"&&day>=5;}
+};
+$("copyDialog").addEventListener("close",()=>{if($("copyDialog").returnValue==="default"){const chosen=$("destinations").querySelectorAll(":checked");if(chosen.length){for(const c of chosen)profile().days[Number(c.value)]=clone(profile().days[selectedDay]);mark();renderWeek();renderDay()}}});
 async function mutate(fn){if(busy)return;busy=true;try{await fn()}catch(e){notify(e.message,true)}finally{busy=false}}
 function validDraft(){if(!draft.name.trim())throw Error("Vul een naam in.");for(const [key,p] of Object.entries(draft.profiles)){const name=profileNames[key];if(!Number.isFinite(p.base))throw Error(name+": vul een basistemperatuur in.");for(let i=0;i<7;i++){const blocks=p.days[i];for(const b of blocks){if(!Number.isFinite(b.start)||!Number.isFinite(b.end)||b.start>=b.end||!Number.isFinite(b.temp))throw Error(name+" · "+days[i]+": controleer tijden (uu:mm) en temperatuur.")}const ordered=[...blocks].sort((a,b)=>a.start-b.start);for(let j=1;j<ordered.length;j++){if(ordered[j-1].end>ordered[j].start)throw Error(name+" · "+days[i]+": tijdvakken overlappen.")}}}}
 $("save").onclick=()=>mutate(async()=>{validDraft();const old=state.zones.find(z=>z.entity===draft.entity);if(draft.enabled&&!old?.enabled&&!confirm("Het schema kan vanaf nu direct de gewenste temperatuur aanpassen. Activeren?"))return;await request("zone",draft);dirty=false;state=await request("state");draft=prepareDraft(state.zones.find(z=>z.entity===draft.entity));render();notify("Drie weekprogramma's opgeslagen. "+(draft.enabled?"De planner verwerkt het binnen ongeveer 15 seconden.":"Nog niet actief."))});
